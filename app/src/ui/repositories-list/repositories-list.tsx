@@ -472,6 +472,10 @@ export class RepositoriesList extends React.Component<
           : 'Add existing repository…',
         action: this.onAddExistingRepository,
       },
+      {
+        label: 'Import from GitHub Desktop…',
+        action: this.onImportFromGitHubDesktop,
+      },
       { type: 'separator' },
       {
         label: __DARWIN__
@@ -510,6 +514,12 @@ export class RepositoriesList extends React.Component<
 
   private onAddExistingRepository = () => {
     this.props.dispatcher.showPopup({ type: PopupType.AddRepository })
+  }
+
+  private onImportFromGitHubDesktop = () => {
+    this.props.dispatcher.showPopup({
+      type: PopupType.ImportDesktopRepositories,
+    })
   }
 
   private onCreateNewRepository = () => {

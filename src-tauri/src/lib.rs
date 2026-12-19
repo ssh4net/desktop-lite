@@ -1,4 +1,5 @@
 mod deep_link;
+mod desktop_import;
 mod fs_bridge;
 mod host_bridge;
 mod menu_bridge;
@@ -71,6 +72,10 @@ pub fn run() {
     if deep_link::try_forward_deep_link_to_running_instance() {
         return;
     }
+
+    // Otherwise capture any cold-start deep link so the renderer can consume it
+    // once its `url-action` listener is ready.
+    deep_link::capture_initial_deep_link();
 
     let process_manager = Arc::new(ProcessManager::new());
 
@@ -185,8 +190,14 @@ pub fn run() {
             host_bridge::host_log,
             host_bridge::trace_dom,
             host_bridge::trace_console,
-            // OAuth / deep-link registration
+            // OAuth / deep-link / browser integration
             deep_link::host_register_oauth_protocol,
+            deep_link::host_take_initial_deep_link,
+            deep_link::host_get_browser_integration_status,
+            deep_link::host_register_browser_integration,
+            deep_link::host_restore_browser_integration,
+            // Official GitHub Desktop read-only repository scanner
+            desktop_import::host_scan_official_desktop_repos,
         ]);
 
     #[cfg(not(target_os = "windows"))]

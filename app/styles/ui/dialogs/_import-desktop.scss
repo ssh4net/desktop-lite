@@ -1,0 +1,163 @@
+#import-desktop-repositories-dialog {
+  width: 620px;
+
+  .import-desktop-intro {
+    margin-top: 0;
+    margin-bottom: var(--spacing);
+    line-height: 1.4;
+  }
+
+  .import-desktop-source-row {
+    align-items: center;
+    gap: var(--spacing-half);
+    margin-bottom: var(--spacing);
+  }
+
+  .import-desktop-source-path {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--font-size-sm);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .import-desktop-source-label {
+    color: var(--text-secondary-color);
+  }
+
+  .import-desktop-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing-half);
+    margin-bottom: var(--spacing-half);
+  }
+
+  .import-desktop-counts {
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary-color);
+  }
+
+  .import-desktop-select-buttons {
+    display: flex;
+    gap: var(--spacing-half);
+  }
+
+  .import-desktop-list {
+    max-height: 300px;
+    overflow-y: auto;
+    border: var(--base-border);
+    border-radius: var(--border-radius);
+    background-color: var(--box-background-color);
+  }
+
+  .import-desktop-row {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--spacing-half);
+    padding: var(--spacing-half) var(--spacing);
+    border-bottom: var(--base-border);
+
+    &:last-child {
+      border-bottom: none;
+    }
+
+    &.import-desktop-row-already-added,
+    &.import-desktop-row-missing {
+      opacity: 0.68;
+    }
+  }
+
+  .import-desktop-row-info {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .import-desktop-row-header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--spacing-third);
+  }
+
+  .import-desktop-row-name {
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .import-desktop-row-alias {
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary-color);
+  }
+
+  .import-desktop-row-path {
+    font-family: var(--font-family-monospace);
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary-color);
+    word-break: break-all;
+    margin-top: 2px;
+  }
+
+  .import-desktop-badge {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: var(--font-size-xs);
+    border: var(--base-border);
+  }
+
+  .import-desktop-badge-existing {
+    color: var(--text-secondary-color);
+    background-color: var(--box-alt-background-color);
+  }
+
+  .import-desktop-badge-missing {
+    color: var(--color-deleted);
+  }
+
+  .import-desktop-badge-tutorial {
+    color: var(--text-secondary-color);
+  }
+
+  .import-desktop-empty {
+    padding: var(--spacing);
+    border: var(--base-border);
+    border-radius: var(--border-radius);
+    background-color: var(--box-alt-background-color);
+    color: var(--text-secondary-color);
+    line-height: 1.45;
+  }
+
+  .import-desktop-summary-banner {
+    margin-bottom: var(--spacing-half);
+    padding: var(--spacing-half) var(--spacing);
+    border: var(--base-border);
+    border-radius: var(--border-radius);
+    background-color: var(--box-alt-background-color);
+    font-size: var(--font-size-sm);
+  }
+
+  .import-desktop-warnings {
+    margin-top: var(--spacing-half);
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary-color);
+  }
+}
+
+.browser-integration-fieldset {
+  .browser-integration-command {
+    font-family: var(--font-family-monospace);
+    font-size: var(--font-size-xs);
+    word-break: break-all;
+    padding: var(--spacing-third) var(--spacing-half);
+    border: var(--base-border);
+    border-radius: var(--border-radius);
+    background-color: var(--box-alt-background-color);
+  }
+
+  .browser-integration-actions {
+    gap: var(--spacing-half);
+    margin-top: var(--spacing-half);
+    margin-bottom: var(--spacing-half);
+  }
+}

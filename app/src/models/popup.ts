@@ -130,6 +130,7 @@ export enum PopupType {
   DeleteWorktreeFailed = 'DeleteWorktreeFailed',
   SyncActivity = 'SyncActivity',
   TrustRepository = 'TrustRepository',
+  ImportDesktopRepositories = 'ImportDesktopRepositories',
 }
 
 interface IBasePopup {
@@ -589,4 +590,5 @@ export type PopupDetail =
       onDecline?: () => void
       actionLabel?: string
     }
+  | { type: PopupType.ImportDesktopRepositories }
 export type Popup = IBasePopup & PopupDetail

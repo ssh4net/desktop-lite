@@ -68,6 +68,7 @@ import { AppMenuBar } from './app-menu'
 import { UpdateAvailable, renderBanner } from './banners'
 import { Preferences } from './preferences'
 import { SyncActivityDialog } from './sync-activity/sync-activity-dialog'
+import { ImportDesktopRepositoriesDialog } from './import-desktop/import-desktop-repositories-dialog'
 import { CopilotSettingsDialog } from './preferences/copilot-settings-dialog'
 import { CopilotCustomProvidersDialog } from './preferences/copilot-custom-providers-dialog'
 import { EditCopilotBYOKProviderDialog } from './copilot/edit-byok-provider-dialog'
@@ -465,6 +466,8 @@ export class App extends React.Component<IAppProps, IAppState> {
         return this.chooseRepository()
       case 'add-local-repository':
         return this.showAddLocalRepo()
+      case 'import-desktop-repositories':
+        return this.showImportDesktopRepositories()
       case 'create-branch':
         return this.showCreateBranch()
       case 'show-branches':
@@ -824,6 +827,12 @@ export class App extends React.Component<IAppProps, IAppState> {
 
   private showAddLocalRepo = () => {
     return this.props.dispatcher.showPopup({ type: PopupType.AddRepository })
+  }
+
+  private showImportDesktopRepositories = () => {
+    return this.props.dispatcher.showPopup({
+      type: PopupType.ImportDesktopRepositories,
+    })
   }
 
   private showCreateRepository = () => {
@@ -3096,6 +3105,16 @@ export class App extends React.Component<IAppProps, IAppState> {
           />
         )
       }
+      case PopupType.ImportDesktopRepositories: {
+        return (
+          <ImportDesktopRepositoriesDialog
+            key="import-desktop-repositories"
+            dispatcher={this.props.dispatcher}
+            existingRepositories={this.state.repositories}
+            onDismissed={onPopupDismissedFn}
+          />
+        )
+      }
       default:
         return assertNever(popup, `Unknown popup type: ${popup}`)
     }
@@ -3705,9 +3724,17 @@ export class App extends React.Component<IAppProps, IAppState> {
       shellLabel: this.state.useCustomShell
         ? undefined
         : this.state.selectedShell,
+      isFavorite:
+        repository instanceof Repository &&
+        this.state.favoriteRepositories.includes(repository.id),
+      onToggleFavoriteRepository: this.onToggleFavoriteRepository,
     })
 
     showContextualMenu(items)
+  }
+
+  private onToggleFavoriteRepository = (repository: Repository) => {
+    this.props.dispatcher.toggleFavoriteRepository(repository)
   }
 
   private renderPushPullToolbarButton() {
@@ -4057,6 +4084,7 @@ export class App extends React.Component<IAppProps, IAppState> {
           onCreate={this.showCreateRepository}
           onClone={this.showCloneRepo}
           onAdd={this.showAddLocalRepo}
+          onImportFromGitHubDesktop={this.showImportDesktopRepositories}
           onCreateTutorialRepository={this.showCreateTutorialRepositoryPopup}
           onResumeTutorialRepository={this.onResumeTutorialRepository}
           tutorialPaused={this.isTutorialPaused()}

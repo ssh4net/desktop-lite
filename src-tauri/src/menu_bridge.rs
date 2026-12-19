@@ -33,6 +33,11 @@ pub fn build_native_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
                 "Clone Repository…",
                 Some("CmdOrCtrl+Shift+O"),
             )?,
+            &item(
+                "import-desktop-repositories",
+                "Import from GitHub Desktop…",
+                None,
+            )?,
             &PredefinedMenuItem::separator(app)?,
             &item("show-preferences", "Options…", Some("CmdOrCtrl+,"))?,
             &PredefinedMenuItem::separator(app)?,

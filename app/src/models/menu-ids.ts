@@ -34,6 +34,7 @@ export type MenuIDs =
   | 'new-repository'
   | 'add-local-repository'
   | 'clone-repository'
+  | 'import-desktop-repositories'
   | 'about'
   | 'create-pull-request'
   | 'compare-to-branch'

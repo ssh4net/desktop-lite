@@ -515,6 +515,22 @@ function handleSend(channel: string, args: any[]): void {
   }
 }
 
+let initialDeepLinkConsumed = false
+
+function consumeInitialDeepLink(): void {
+  if (initialDeepLinkConsumed) {
+    return
+  }
+  initialDeepLinkConsumed = true
+  tauriInvoke<string | null>('host_take_initial_deep_link')
+    .then(url => {
+      if (url && url.length > 0) {
+        window.setTimeout(() => dispatchDeepLinkUrl(url), 0)
+      }
+    })
+    .catch(() => {})
+}
+
 export const ipcRenderer = {
   invoke: (channel: string, ...args: any[]) => handleInvoke(channel, args),
   send: (channel: string, ...args: any[]) => handleSend(channel, args),
@@ -524,6 +540,9 @@ export const ipcRenderer = {
   },
   on: (channel: string, listener: (...args: any[]) => void) => {
     ipcEmitter.on(channel, listener)
+    if (channel === 'url-action') {
+      consumeInitialDeepLink()
+    }
     return ipcRenderer
   },
   once: (channel: string, listener: (...args: any[]) => void) => {

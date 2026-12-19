@@ -12,6 +12,12 @@ import { Button } from '../lib/button'
 import { InputError } from '../lib/input-description/input-error'
 import { showOpenDialog } from '../main-process-proxy'
 import { copilotAppMarketingUrl } from '../../lib/copilot-app'
+import {
+  getBrowserIntegrationStatus,
+  IBrowserIntegrationStatus,
+  registerBrowserIntegration,
+  restoreBrowserIntegration,
+} from '../../lib/browser-integration'
 
 const CustomIntegrationValue = 'other'
 
@@ -43,6 +49,10 @@ interface IIntegrationsPreferencesState {
   readonly useCustomShell: boolean
   readonly customShell: ICustomIntegration
   readonly copilotAppPath: string
+  readonly browserIntegration: IBrowserIntegrationStatus | null
+  readonly browserIntegrationBusy: boolean
+  readonly browserIntegrationMessage: string | null
+  readonly browserIntegrationError: string | null
 }
 
 export class Integrations extends React.Component<
@@ -51,6 +61,7 @@ export class Integrations extends React.Component<
 > {
   private customEditorFormRef = React.createRef<CustomIntegrationForm>()
   private customShellFormRef = React.createRef<CustomIntegrationForm>()
+  private isMountedComponent = false
 
   public constructor(props: IIntegrationsPreferencesProps) {
     super(props)
@@ -63,6 +74,10 @@ export class Integrations extends React.Component<
       useCustomShell: this.props.useCustomShell,
       customShell: this.props.customShell,
       copilotAppPath: this.props.copilotAppPath,
+      browserIntegration: null,
+      browserIntegrationBusy: false,
+      browserIntegrationMessage: null,
+      browserIntegrationError: null,
     }
   }
 
@@ -120,6 +135,85 @@ export class Integrations extends React.Component<
 
     if (availableShells.length === 0 && !useCustomShell) {
       this.setSelectedShell(CustomIntegrationValue)
+    }
+
+    this.isMountedComponent = true
+    void this.loadBrowserIntegrationStatus()
+  }
+
+  public componentWillUnmount(): void {
+    this.isMountedComponent = false
+  }
+
+  private async loadBrowserIntegrationStatus() {
+    try {
+      const status = await getBrowserIntegrationStatus()
+      if (this.isMountedComponent) {
+        this.setState({
+          browserIntegration: status,
+          browserIntegrationError: null,
+        })
+      }
+    } catch (error) {
+      if (this.isMountedComponent) {
+        this.setState({
+          browserIntegrationError:
+            error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+  }
+
+  private onRegisterBrowserIntegration = async () => {
+    this.setState({
+      browserIntegrationBusy: true,
+      browserIntegrationMessage: null,
+      browserIntegrationError: null,
+    })
+    try {
+      const status = await registerBrowserIntegration()
+      if (this.isMountedComponent) {
+        this.setState({
+          browserIntegration: status,
+          browserIntegrationBusy: false,
+          browserIntegrationMessage:
+            'Registered GitHub Desktop Lite for "Open with GitHub Desktop" browser links.',
+        })
+      }
+    } catch (error) {
+      if (this.isMountedComponent) {
+        this.setState({
+          browserIntegrationBusy: false,
+          browserIntegrationError:
+            error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+  }
+
+  private onRestoreBrowserIntegration = async () => {
+    this.setState({
+      browserIntegrationBusy: true,
+      browserIntegrationMessage: null,
+      browserIntegrationError: null,
+    })
+    try {
+      const status = await restoreBrowserIntegration()
+      if (this.isMountedComponent) {
+        this.setState({
+          browserIntegration: status,
+          browserIntegrationBusy: false,
+          browserIntegrationMessage: 'Restored the previous protocol handler.',
+        })
+      }
+    } catch (error) {
+      if (this.isMountedComponent) {
+        this.setState({
+          browserIntegrationBusy: false,
+          browserIntegrationError:
+            error instanceof Error ? error.message : String(error),
+        })
+      }
     }
   }
 
@@ -400,6 +494,107 @@ export class Integrations extends React.Component<
     )
   }
 
+  private renderBrowserIntegration() {
+    const {
+      browserIntegration,
+      browserIntegrationBusy,
+      browserIntegrationMessage,
+      browserIntegrationError,
+    } = this.state
+
+    if (browserIntegration === null && browserIntegrationError === null) {
+      return null
+    }
+
+    const owner = browserIntegration?.registeredBy ?? 'none'
+    const statusLabel =
+      owner === 'lite'
+        ? 'Currently handled by GitHub Desktop Lite (this executable).'
+        : owner === 'official'
+        ? 'Currently handled by official GitHub Desktop.'
+        : owner === 'other'
+        ? 'Currently handled by another application or copy.'
+        : 'Not currently registered.'
+
+    const registerButtonLabel =
+      owner === 'official'
+        ? 'Switch to GitHub Desktop Lite'
+        : owner === 'lite'
+        ? 'Re-register GitHub Desktop Lite'
+        : 'Register GitHub Desktop Lite'
+
+    const backupIsOfficial =
+      browserIntegration?.backupCommand
+        ?.toLowerCase()
+        .includes('githubdesktop') === true ||
+      browserIntegration?.backupCommand
+        ?.toLowerCase()
+        .includes('github-desktop') === true
+
+    const restoreButtonLabel = backupIsOfficial
+      ? 'Restore official GitHub Desktop'
+      : 'Restore previous handler'
+
+    return (
+      <fieldset className="browser-integration-fieldset">
+        <legend>
+          <h2>{__DARWIN__ ? 'Browser Integration' : 'Browser integration'}</h2>
+        </legend>
+        <p className="git-settings-description">
+          Controls which application opens{' '}
+          <strong>Open with GitHub Desktop</strong> (
+          <code>x-github-client://</code>) links from your web browser.
+        </p>
+        {browserIntegration !== null && !browserIntegration.supported ? (
+          <p className="git-settings-description">
+            Protocol registration on macOS is controlled by the app bundle
+            metadata.
+          </p>
+        ) : (
+          <>
+            <p className="git-settings-description">
+              <strong>Status:</strong> {statusLabel}
+            </p>
+            {browserIntegration?.currentCommand ? (
+              <p className="git-settings-description browser-integration-command">
+                <code>{browserIntegration.currentCommand}</code>
+              </p>
+            ) : null}
+            <Row className="browser-integration-actions">
+              <Button
+                onClick={this.onRegisterBrowserIntegration}
+                disabled={browserIntegrationBusy}
+              >
+                {registerButtonLabel}
+              </Button>
+              {browserIntegration?.canRestore ? (
+                <Button
+                  onClick={this.onRestoreBrowserIntegration}
+                  disabled={browserIntegrationBusy}
+                >
+                  {restoreButtonLabel}
+                </Button>
+              ) : null}
+            </Row>
+            {browserIntegrationMessage !== null ? (
+              <p className="git-settings-description">
+                {browserIntegrationMessage}
+              </p>
+            ) : null}
+            {browserIntegrationError !== null ? (
+              <InputError
+                id="browser-integration-error"
+                ariaLiveMessage={browserIntegrationError}
+              >
+                {browserIntegrationError}
+              </InputError>
+            ) : null}
+          </>
+        )}
+      </fieldset>
+    )
+  }
+
   public render() {
     return (
       <DialogContent>
@@ -418,6 +613,7 @@ export class Integrations extends React.Component<
           <Row>{this.renderSelectedShell()}</Row>
           {this.state.useCustomShell && this.renderCustomShell()}
         </fieldset>
+        {this.renderBrowserIntegration()}
         {this.renderCopilotApp()}
       </DialogContent>
     )
