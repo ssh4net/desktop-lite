@@ -44,6 +44,10 @@
     gap: var(--spacing-half);
   }
 
+  .import-desktop-filter {
+    margin-bottom: var(--spacing-half);
+  }
+
   .import-desktop-list {
     max-height: 300px;
     overflow-y: auto;

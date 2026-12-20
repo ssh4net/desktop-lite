@@ -584,7 +584,15 @@ fn parse_sstable_block_entries(block: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
 
 type LevelDbEntry = (Vec<u8>, u64, Option<Vec<u8>>);
 
-fn read_sstable_entries(data: &[u8]) -> Result<Vec<LevelDbEntry>, String> {
+fn read_sstable_entries_filtered<B, F>(
+    data: &[u8],
+    should_read_block: &B,
+    keep_key: &F,
+) -> Result<Vec<LevelDbEntry>, String>
+where
+    B: Fn(Option<&[u8]>, &[u8]) -> bool,
+    F: Fn(&[u8]) -> bool,
+{
     if data.len() < 48 {
         return Err("SSTable shorter than 48-byte footer".to_string());
     }
@@ -610,7 +618,20 @@ fn read_sstable_entries(data: &[u8]) -> Result<Vec<LevelDbEntry>, String> {
     let index_entries = parse_sstable_block_entries(&index_block);
 
     let mut results = Vec::new();
-    for (_, handle_bytes) in index_entries {
+    let mut prev_user_key: Option<Vec<u8>> = None;
+
+    for (index_internal_key, handle_bytes) in index_entries {
+        let cur_user_key = if index_internal_key.len() >= 8 {
+            &index_internal_key[..index_internal_key.len() - 8]
+        } else {
+            index_internal_key.as_slice()
+        };
+        let should_scan = should_read_block(prev_user_key.as_deref(), cur_user_key);
+        prev_user_key = Some(cur_user_key.to_vec());
+        if !should_scan {
+            continue;
+        }
+
         let mut hpos = 0usize;
         let Some(block_off) = read_varint_u64(&handle_bytes, &mut hpos) else {
             continue;
@@ -626,6 +647,10 @@ fn read_sstable_entries(data: &[u8]) -> Result<Vec<LevelDbEntry>, String> {
                 continue;
             }
             let split = internal_key.len() - 8;
+            let user_key = &internal_key[..split];
+            if !keep_key(user_key) {
+                continue;
+            }
             let tag = u64::from_le_bytes([
                 internal_key[split],
                 internal_key[split + 1],
@@ -638,10 +663,9 @@ fn read_sstable_entries(data: &[u8]) -> Result<Vec<LevelDbEntry>, String> {
             ]);
             let val_type = (tag & 0xff) as u8;
             let seq = tag >> 8;
-            let user_key = internal_key[..split].to_vec();
             match val_type {
-                1 => results.push((user_key, seq, Some(value))),
-                0 => results.push((user_key, seq, None)),
+                1 => results.push((user_key.to_vec(), seq, Some(value))),
+                0 => results.push((user_key.to_vec(), seq, None)),
                 _ => {}
             }
         }
@@ -695,10 +719,16 @@ fn parse_file_number(path: &Path) -> Option<u64> {
     path.file_stem()?.to_str()?.parse::<u64>().ok()
 }
 
-fn load_leveldb_live_kv(
+fn load_leveldb_filtered_kv<F, B>(
     dir: &Path,
     warnings: &mut Vec<String>,
-) -> Result<HashMap<Vec<u8>, Vec<u8>>, String> {
+    should_read_block: B,
+    keep_key: F,
+) -> Result<HashMap<Vec<u8>, Vec<u8>>, String>
+where
+    B: Fn(Option<&[u8]>, &[u8]) -> bool,
+    F: Fn(&[u8]) -> bool,
+{
     let manifest_filter = parse_manifest_live_files(dir);
     let entries = fs::read_dir(dir).map_err(|e| format!("Failed to read directory: {e}"))?;
 
@@ -739,6 +769,9 @@ fn load_leveldb_live_kv(
     let mut latest: HashMap<Vec<u8>, (u64, Option<Vec<u8>>)> = HashMap::new();
     let mut merge = |items: Vec<LevelDbEntry>| {
         for (key, seq, val) in items {
+            if !keep_key(&key) {
+                continue;
+            }
             match latest.get(&key) {
                 Some((prev_seq, _)) if *prev_seq > seq => {}
                 _ => {
@@ -750,7 +783,8 @@ fn load_leveldb_live_kv(
 
     for tbl in table_files {
         match fs::read(&tbl) {
-            Ok(bytes) => match read_sstable_entries(&bytes) {
+            Ok(bytes) => match read_sstable_entries_filtered(&bytes, &should_read_block, &keep_key)
+            {
                 Ok(items) => merge(items),
                 Err(err) => warnings.push(format!(
                     "Skipped table {}: {err}",
@@ -780,12 +814,20 @@ fn load_leveldb_live_kv(
 // Chromium IndexedDB key/value decoding (`Database` -> `repositories`)
 // ---------------------------------------------------------------------------
 
-fn decode_idb_int(bytes: &[u8]) -> u64 {
+fn decode_idb_le_int(bytes: &[u8]) -> u64 {
     let mut val = 0u64;
     for (i, b) in bytes.iter().enumerate() {
         if i < 8 {
             val |= u64::from(*b) << (i * 8);
         }
+    }
+    val
+}
+
+fn decode_idb_be_int(bytes: &[u8]) -> u64 {
+    let mut val = 0u64;
+    for b in bytes.iter().take(8) {
+        val = (val << 8) | u64::from(*b);
     }
     val
 }
@@ -820,11 +862,16 @@ struct IdbKeyPrefix<'a> {
     rest: &'a [u8],
 }
 
+/// Parse Chromium IndexedDB's `KeyPrefix`.
+///
+/// Header bitfield stores `(byte_len - 1)` for each of database_id (3 bits),
+/// object_store_id (3 bits), and index_id (2 bits), so each ID occupies at
+/// least 1 byte (big-endian).
 fn parse_idb_key_prefix(key: &[u8]) -> Option<IdbKeyPrefix<'_>> {
     let header = *key.first()?;
-    let db_bytes = usize::from((header >> 5) & 0x07);
-    let os_bytes = usize::from((header >> 2) & 0x07);
-    let idx_bytes = usize::from(header & 0x03);
+    let db_bytes = usize::from((header >> 5) & 0x07) + 1;
+    let os_bytes = usize::from((header >> 2) & 0x07) + 1;
+    let idx_bytes = usize::from(header & 0x03) + 1;
     let total = 1usize
         .checked_add(db_bytes)?
         .checked_add(os_bytes)?
@@ -833,11 +880,11 @@ fn parse_idb_key_prefix(key: &[u8]) -> Option<IdbKeyPrefix<'_>> {
         return None;
     }
     let mut pos = 1;
-    let db_id = decode_idb_int(&key[pos..pos + db_bytes]);
+    let db_id = decode_idb_be_int(&key[pos..pos + db_bytes]);
     pos += db_bytes;
-    let os_id = decode_idb_int(&key[pos..pos + os_bytes]);
+    let os_id = decode_idb_be_int(&key[pos..pos + os_bytes]);
     pos += os_bytes;
-    let index_id = decode_idb_int(&key[pos..pos + idx_bytes]);
+    let index_id = decode_idb_be_int(&key[pos..pos + idx_bytes]);
     pos += idx_bytes;
     Some(IdbKeyPrefix {
         db_id,
@@ -1107,11 +1154,42 @@ fn extract_repositories_from_leveldb(
     ldb_dir: &Path,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<DiscoveredOfficialRepo>, String> {
-    let kv = load_leveldb_live_kv(ldb_dir, warnings)?;
+    // Pass 1: Read only IndexedDB metadata keys (os_id == 0, index_id == 0).
+    // Skipping data blocks whose previous and current separator keys are both
+    // inside data records of the same database avoids decompressing millions
+    // of cached mentionable/issue records.
+    let meta_kv = load_leveldb_filtered_kv(
+        ldb_dir,
+        warnings,
+        |prev_key, cur_key| {
+            !matches!(
+                (
+                    prev_key.and_then(parse_idb_key_prefix),
+                    parse_idb_key_prefix(cur_key),
+                ),
+                (Some(prev), Some(cur)) if prev.db_id == cur.db_id && prev.os_id > 0
+            )
+        },
+        |key| {
+            let Some(prefix) = parse_idb_key_prefix(key) else {
+                return false;
+            };
+            prefix.os_id == 0
+                && prefix.index_id == 0
+                && matches!(
+                    prefix.rest.first().copied(),
+                    Some(
+                        IDB_DATABASE_NAME_KEY_TYPE
+                            | IDB_OBJECT_STORE_METADATA_TYPE
+                            | IDB_INDEX_METADATA_TYPE
+                    )
+                )
+        },
+    )?;
 
     // Step 1: Locate database IDs named "Database" (GitHub Desktop's RepositoriesDatabase).
     let mut target_db_ids = HashSet::new();
-    for (k, v) in &kv {
+    for (k, v) in &meta_kv {
         let Some(prefix) = parse_idb_key_prefix(k) else {
             continue;
         };
@@ -1124,7 +1202,7 @@ fn extract_repositories_from_leveldb(
             let _origin = decode_utf16be_with_length(prefix.rest, &mut pos);
             if let Some(db_name) = decode_utf16be_with_length(prefix.rest, &mut pos) {
                 if db_name == "Database" {
-                    let db_id = decode_idb_int(v);
+                    let db_id = decode_idb_le_int(v);
                     if db_id > 0 {
                         target_db_ids.insert(db_id);
                     }
@@ -1141,7 +1219,7 @@ fn extract_repositories_from_leveldb(
     let mut repo_stores: HashSet<(u64, u64)> = HashSet::new();
     let mut path_indexes: HashSet<(u64, u64, u64)> = HashSet::new();
 
-    for (k, v) in &kv {
+    for (k, v) in &meta_kv {
         let Some(prefix) = parse_idb_key_prefix(k) else {
             continue;
         };
@@ -1183,6 +1261,42 @@ fn extract_repositories_from_leveldb(
     if repo_stores.is_empty() {
         return Ok(Vec::new());
     }
+
+    // Pass 2: Read only ObjectStoreData and `&path` IndexData for `repositories`.
+    let max_target_db = target_db_ids.iter().copied().max().unwrap_or(0);
+    let min_target_db = target_db_ids.iter().copied().min().unwrap_or(0);
+    let mut pass2_warnings = Vec::new();
+    let kv = load_leveldb_filtered_kv(
+        ldb_dir,
+        &mut pass2_warnings,
+        |prev_key, cur_key| {
+            let cur_p = parse_idb_key_prefix(cur_key);
+            if let Some(cur) = &cur_p {
+                if cur.db_id < min_target_db {
+                    return false;
+                }
+            }
+            if let Some(prev) = prev_key.and_then(parse_idb_key_prefix) {
+                if prev.db_id > max_target_db {
+                    return false;
+                }
+                if let Some(cur) = &cur_p {
+                    if prev.db_id == cur.db_id && !target_db_ids.contains(&cur.db_id) {
+                        return false;
+                    }
+                }
+            }
+            true
+        },
+        |key| {
+            let Some(prefix) = parse_idb_key_prefix(key) else {
+                return false;
+            };
+            repo_stores.contains(&(prefix.db_id, prefix.os_id))
+                && (prefix.index_id == IDB_OBJECT_STORE_DATA_INDEX_ID
+                    || path_indexes.contains(&(prefix.db_id, prefix.os_id, prefix.index_id)))
+        },
+    )?;
 
     // Step 3: Decode ObjectStoreData records (primary source — preserves alias & tutorial flag).
     let mut discovered: HashMap<String, DiscoveredOfficialRepo> = HashMap::new();
@@ -1286,18 +1400,19 @@ mod tests {
     }
 
     fn encode_idb_prefix(db_id: u64, os_id: u64, idx_id: u64) -> Vec<u8> {
-        fn le_bytes(mut v: u64) -> Vec<u8> {
-            let mut b = Vec::new();
-            while v > 0 {
-                b.push((v & 0xff) as u8);
-                v >>= 8;
+        fn be_bytes(v: u64) -> Vec<u8> {
+            if v == 0 {
+                return vec![0];
             }
-            b
+            let raw = v.to_be_bytes();
+            let first_non_zero = raw.iter().position(|&b| b != 0).unwrap_or(7);
+            raw[first_non_zero..].to_vec()
         }
-        let d = le_bytes(db_id);
-        let o = le_bytes(os_id);
-        let i = le_bytes(idx_id);
-        let header = ((d.len() as u8) << 5) | ((o.len() as u8) << 2) | (i.len() as u8);
+        let d = be_bytes(db_id);
+        let o = be_bytes(os_id);
+        let i = be_bytes(idx_id);
+        let header =
+            (((d.len() - 1) as u8) << 5) | (((o.len() - 1) as u8) << 2) | ((i.len() - 1) as u8);
         let mut out = vec![header];
         out.extend_from_slice(&d);
         out.extend_from_slice(&o);
@@ -1502,5 +1617,33 @@ mod tests {
         assert!(scan.repositories.iter().any(|r| {
             r.path == r"C:\Repos\Café-Project" && r.alias.as_deref() == Some("My Alias")
         }));
+    }
+
+    #[test]
+    fn scans_optional_env_profile_dir() {
+        let Ok(dir) = std::env::var("GHDL_TEST_SCAN_DIR") else {
+            return;
+        };
+        let t0 = std::time::Instant::now();
+        let res = scan_official_desktop_repos_sync(Some(dir));
+        let elapsed = t0.elapsed();
+        let Ok(scan) = res else {
+            panic!("expected Ok scan result");
+        };
+        eprintln!(
+            "found_profile={} repos={} warnings={} elapsed={:?}",
+            scan.found_profile,
+            scan.repositories.len(),
+            scan.warnings.len(),
+            elapsed
+        );
+        for r in scan.repositories.iter().take(10) {
+            eprintln!(
+                "  - {} (alias={:?}, tutorial={})",
+                r.path, r.alias, r.is_tutorial
+            );
+        }
+        assert!(scan.found_profile);
+        assert!(!scan.repositories.is_empty());
     }
 }

@@ -3,6 +3,7 @@ import * as Path from 'path'
 import { Dialog, DialogContent, DialogFooter } from '../dialog'
 import { OkCancelButtonGroup } from '../dialog/ok-cancel-button-group'
 import { Button } from '../lib/button'
+import { TextBox } from '../lib/text-box'
 import { Checkbox, CheckboxValue } from '../lib/checkbox'
 import { Row } from '../lib/row'
 import { Dispatcher } from '../dispatcher'
@@ -41,6 +42,7 @@ interface IImportDesktopRepositoriesDialogState {
   readonly warnings: ReadonlyArray<string>
   readonly isScanning: boolean
   readonly isImporting: boolean
+  readonly filterText: string
   readonly errorMessage: string | null
   readonly importSummary: string | null
 }
@@ -122,6 +124,7 @@ export class ImportDesktopRepositoriesDialog extends React.Component<
       warnings: [],
       isScanning: true,
       isImporting: false,
+      filterText: '',
       errorMessage: null,
       importSummary: null,
     }
@@ -248,18 +251,46 @@ export class ImportDesktopRepositoriesDialog extends React.Component<
     })
   }
 
-  private onSelectAllReady = () => {
-    const next = new Set<string>()
-    for (const item of this.state.items) {
-      if (item.status === 'ready') {
-        next.add(item.normalizedPath)
-      }
+  private onFilterTextChanged = (filterText: string) => {
+    this.setState({ filterText })
+  }
+
+  private getFilteredItems(): ReadonlyArray<IClassifiedRepo> {
+    const query = this.state.filterText.trim().toLowerCase()
+    if (query.length === 0) {
+      return this.state.items
     }
-    this.setState({ selectedPaths: next })
+    return this.state.items.filter(
+      item =>
+        item.displayName.toLowerCase().includes(query) ||
+        item.repo.path.toLowerCase().includes(query) ||
+        (item.repo.alias !== null &&
+          item.repo.alias.toLowerCase().includes(query))
+    )
+  }
+
+  private onSelectAllReady = () => {
+    const visible = this.getFilteredItems()
+    this.setState(prev => {
+      const next = new Set(prev.selectedPaths)
+      for (const item of visible) {
+        if (item.status === 'ready') {
+          next.add(item.normalizedPath)
+        }
+      }
+      return { selectedPaths: next }
+    })
   }
 
   private onDeselectAll = () => {
-    this.setState({ selectedPaths: new Set<string>() })
+    const visible = this.getFilteredItems()
+    this.setState(prev => {
+      const next = new Set(prev.selectedPaths)
+      for (const item of visible) {
+        next.delete(item.normalizedPath)
+      }
+      return { selectedPaths: next }
+    })
   }
 
   private onImport = async () => {
@@ -371,6 +402,7 @@ export class ImportDesktopRepositoriesDialog extends React.Component<
     } = this.state
 
     const isMergeMode = this.props.existingRepositories.length > 0
+    const visibleItems = this.getFilteredItems()
     const readyItems = items.filter(i => i.status === 'ready')
     const alreadyAddedCount = items.filter(
       i => i.status === 'already-added'
@@ -476,7 +508,7 @@ export class ImportDesktopRepositoriesDialog extends React.Component<
                       onClick={this.onSelectAllReady}
                       disabled={isImporting}
                     >
-                      Select all new
+                      Select all
                     </Button>
                     <Button onClick={this.onDeselectAll} disabled={isImporting}>
                       Deselect all
@@ -485,16 +517,31 @@ export class ImportDesktopRepositoriesDialog extends React.Component<
                 ) : null}
               </div>
 
+              <div className="import-desktop-filter">
+                <TextBox
+                  placeholder="Filter by repository name or path…"
+                  value={this.state.filterText}
+                  onValueChanged={this.onFilterTextChanged}
+                  disabled={isImporting}
+                />
+              </div>
+
               <div className="import-desktop-list">
-                {items.map(item => (
-                  <ImportRepoRow
-                    key={item.normalizedPath}
-                    item={item}
-                    checked={selectedPaths.has(item.normalizedPath)}
-                    disabled={isImporting || item.status !== 'ready'}
-                    onToggle={this.onToggleItem}
-                  />
-                ))}
+                {visibleItems.length === 0 ? (
+                  <div className="import-desktop-empty">
+                    No repositories match "{this.state.filterText}".
+                  </div>
+                ) : (
+                  visibleItems.map(item => (
+                    <ImportRepoRow
+                      key={item.normalizedPath}
+                      item={item}
+                      checked={selectedPaths.has(item.normalizedPath)}
+                      disabled={isImporting || item.status !== 'ready'}
+                      onToggle={this.onToggleItem}
+                    />
+                  ))
+                )}
               </div>
             </>
           )}
