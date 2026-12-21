@@ -940,6 +940,7 @@ end if"#;
                 }
             }
         }
+        #[allow(unreachable_code)]
         Ok(None)
     })
     .await
