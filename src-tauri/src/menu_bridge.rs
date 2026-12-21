@@ -16,6 +16,53 @@ pub fn build_native_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
     let item =
         |id: &str, label: &str, accel: Option<&str>| MenuItem::with_id(app, id, label, true, accel);
 
+    #[cfg(target_os = "macos")]
+    let app_menu = Submenu::with_items(
+        app,
+        "GitHub Desktop Lite",
+        true,
+        &[
+            &item("show-about", "About GitHub Desktop Lite", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item("show-preferences", "Settings…", Some("CmdOrCtrl+,"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::show_all(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::quit(app, Some("Quit GitHub Desktop Lite"))?,
+        ],
+    )?;
+
+    #[cfg(target_os = "macos")]
+    let file_menu = Submenu::with_items(
+        app,
+        "File",
+        true,
+        &[
+            &item("create-repository", "New Repository…", Some("CmdOrCtrl+N"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &item(
+                "add-local-repository",
+                "Add Local Repository…",
+                Some("CmdOrCtrl+O"),
+            )?,
+            &item(
+                "clone-repository",
+                "Clone Repository…",
+                Some("CmdOrCtrl+Shift+O"),
+            )?,
+            &item(
+                "import-desktop-repositories",
+                "Import from GitHub Desktop…",
+                None,
+            )?,
+        ],
+    )?;
+
+    #[cfg(not(target_os = "macos"))]
     let file_menu = Submenu::with_items(
         app,
         "File",
@@ -107,7 +154,11 @@ pub fn build_native_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
             &item("open-in-shell", "Open in Terminal", Some("CmdOrCtrl+`"))?,
             &item(
                 "open-working-directory",
-                "Show in File Manager",
+                if cfg!(target_os = "macos") {
+                    "Show in Finder"
+                } else {
+                    "Show in File Manager"
+                },
                 Some("CmdOrCtrl+Shift+F"),
             )?,
             &item(
@@ -168,6 +219,19 @@ pub fn build_native_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
         ],
     )?;
 
+    #[cfg(target_os = "macos")]
+    let window_menu = Submenu::with_items(
+        app,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, None)?,
+            &PredefinedMenuItem::maximize(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ],
+    )?;
+
     let help_menu = Submenu::with_items(
         app,
         "Help",
@@ -175,17 +239,37 @@ pub fn build_native_menu(app: &AppHandle<Wry>) -> tauri::Result<Menu<Wry>> {
         &[&item("show-about", "About GitHub Desktop Lite", None)?],
     )?;
 
-    Menu::with_items(
-        app,
-        &[
-            &file_menu,
-            &edit_menu,
-            &view_menu,
-            &repository_menu,
-            &branch_menu,
-            &help_menu,
-        ],
-    )
+    #[cfg(target_os = "macos")]
+    {
+        Menu::with_items(
+            app,
+            &[
+                &app_menu,
+                &file_menu,
+                &edit_menu,
+                &view_menu,
+                &repository_menu,
+                &branch_menu,
+                &window_menu,
+                &help_menu,
+            ],
+        )
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        Menu::with_items(
+            app,
+            &[
+                &file_menu,
+                &edit_menu,
+                &view_menu,
+                &repository_menu,
+                &branch_menu,
+                &help_menu,
+            ],
+        )
+    }
 }
 
 #[cfg(not(target_os = "windows"))]

@@ -180,6 +180,7 @@ pub fn run() {
             host_bridge::host_guid_save,
             host_bridge::host_window_action,
             host_bridge::host_which,
+            host_bridge::host_app_path,
             host_bridge::host_open_dialog,
             host_bridge::host_save_dialog,
             host_bridge::host_show_notification,
@@ -215,13 +216,31 @@ pub fn run() {
 
     match builder.build(tauri::generate_context!()) {
         Ok(app) => {
-            app.run(|app_handle, event| {
-                if let tauri::RunEvent::Exit = event {
+            app.run(|app_handle, event| match event {
+                tauri::RunEvent::Exit => {
                     deep_link::cleanup_deep_link_listener();
                     if let Some(mgr) = app_handle.try_state::<Arc<ProcessManager>>() {
                         mgr.kill_all();
                     }
                 }
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Opened { urls } => {
+                    for url in urls {
+                        deep_link::handle_os_deep_link(app_handle, url.as_str());
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen {
+                    has_visible_windows: false,
+                    ..
+                } => {
+                    if let Some(win) = app_handle.get_webview_window("main") {
+                        let _ = win.unminimize();
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                }
+                _ => {}
             });
         }
         Err(err) => {

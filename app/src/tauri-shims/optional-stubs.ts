@@ -1,4 +1,5 @@
 // Lightweight stubs for optional / platform-specific native modules in Tauri.
+import { tauriInvoke } from './tauri-core'
 
 // desktop-notifications (backed by Rust host_show_notification)
 export function supportsNotifications(): boolean {
@@ -49,9 +50,17 @@ export function enumerateKeys(): string[] {
   return []
 }
 
-// app-path
-export async function appPath(_bundleId: string): Promise<string> {
-  throw new Error('app-path unavailable on this platform')
+// app-path (backed by Rust host_app_path on macOS)
+export async function appPath(bundleId: string): Promise<string> {
+  if (__DARWIN__) {
+    const resolved = await tauriInvoke<string | null>('host_app_path', {
+      bundleId,
+    })
+    if (resolved && resolved.length > 0) {
+      return resolved
+    }
+  }
+  throw new Error("Couldn't find the app")
 }
 
 // fs-admin

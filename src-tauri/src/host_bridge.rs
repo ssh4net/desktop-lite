@@ -333,6 +333,20 @@ pub fn host_show_item_in_folder(path: String) -> Result<(), String> {
 #[tauri::command]
 pub async fn host_move_to_trash(path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let script = r#"set targetPath to system attribute "GHDL_TARGET_PATH"
+tell application "Finder" to delete (POSIX file targetPath)"#;
+            if let Ok(status) = Command::new("osascript")
+                .args(["-e", script])
+                .env("GHDL_TARGET_PATH", &path)
+                .status()
+            {
+                if status.success() {
+                    return Ok(());
+                }
+            }
+        }
         #[cfg(target_os = "linux")]
         {
             if let Ok(status) = Command::new("gio").args(["trash", &path]).status() {
@@ -629,6 +643,89 @@ fn windows_save_dialog(title: Option<&str>, default_path: Option<&str>) -> Optio
     }
 }
 
+fn is_valid_macos_bundle_id(bundle_id: &str) -> bool {
+    !bundle_id.is_empty()
+        && bundle_id.len() <= 256
+        && bundle_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn trim_posix_trailing_slash(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() > 1 {
+        trimmed.trim_end_matches('/').to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Resolve a macOS application `.app` bundle path from its bundle identifier
+/// (e.g. `com.microsoft.VSCode`), backing GitHub Desktop's `app-path` lookup
+/// for auto-detecting external editors and terminals on macOS.
+#[tauri::command]
+pub async fn host_app_path(bundle_id: String) -> Result<Option<String>, String> {
+    if !is_valid_macos_bundle_id(&bundle_id) {
+        return Ok(None);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let query = format!("kMDItemCFBundleIdentifier == '{bundle_id}'");
+            if let Ok(out) = Command::new("mdfind").arg(&query).output() {
+                if out.status.success() {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let mut matches: Vec<String> = stdout
+                        .lines()
+                        .map(trim_posix_trailing_slash)
+                        .filter(|p| !p.is_empty() && Path::new(p).exists())
+                        .collect();
+                    matches.sort_by_key(|p| {
+                        if p.starts_with("/Applications/") {
+                            0u8
+                        } else if p.starts_with("/System/Applications/") {
+                            1u8
+                        } else {
+                            2u8
+                        }
+                    });
+                    if let Some(best) = matches.into_iter().next() {
+                        return Ok(Some(best));
+                    }
+                }
+            }
+
+            // Fallback when Spotlight indexing is disabled: query LaunchServices.
+            let script = r#"set bid to system attribute "GHDL_BUNDLE_ID"
+POSIX path of (path to application id bid)"#;
+            if let Ok(out) = Command::new("osascript")
+                .args(["-e", script])
+                .env("GHDL_BUNDLE_ID", &bundle_id)
+                .output()
+            {
+                if out.status.success() {
+                    let path = trim_posix_trailing_slash(&String::from_utf8_lossy(&out.stdout));
+                    if !path.is_empty() && Path::new(&path).exists() {
+                        return Ok(Some(path));
+                    }
+                }
+            }
+
+            Ok(None)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = bundle_id;
+        Ok(None)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenDialogRequest {
@@ -640,6 +737,20 @@ pub struct OpenDialogRequest {
 #[tauri::command]
 pub async fn host_open_dialog(req: OpenDialogRequest) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let script = r#"set targetPath to system attribute "GHDL_TARGET_PATH"
+tell application "Finder" to delete (POSIX file targetPath)"#;
+            if let Ok(status) = Command::new("osascript")
+                .args(["-e", script])
+                .env("GHDL_TARGET_PATH", &path)
+                .status()
+            {
+                if status.success() {
+                    return Ok(());
+                }
+            }
+        }
         #[cfg(target_os = "linux")]
         {
             if find_in_path("zenity").is_some() {
@@ -672,8 +783,58 @@ pub async fn host_open_dialog(req: OpenDialogRequest) -> Result<Option<String>, 
                 req.directory.unwrap_or(false),
             ));
         }
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        #[cfg(target_os = "macos")]
+        {
+            let pick_dir = req.directory.unwrap_or(false);
+            let prompt = req
+                .title
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if pick_dir {
+                    "Choose a folder"
+                } else {
+                    "Choose a file"
+                });
+            let default_path = req
+                .default_path
+                .as_deref()
+                .filter(|p| !p.is_empty() && Path::new(p).exists())
+                .unwrap_or("");
+            let script = r#"set dlgPrompt to system attribute "GHDL_DIALOG_PROMPT"
+set defPath to system attribute "GHDL_DEFAULT_PATH"
+set pickDir to system attribute "GHDL_PICK_DIR"
+if pickDir is "1" then
+  if defPath is not "" then
+    POSIX path of (choose folder with prompt dlgPrompt default location (POSIX file defPath))
+  else
+    POSIX path of (choose folder with prompt dlgPrompt)
+  end if
+else
+  if defPath is not "" then
+    POSIX path of (choose file with prompt dlgPrompt default location (POSIX file defPath))
+  else
+    POSIX path of (choose file with prompt dlgPrompt)
+  end if
+end if"#;
+            if let Ok(out) = Command::new("osascript")
+                .args(["-e", script])
+                .env("GHDL_DIALOG_PROMPT", prompt)
+                .env("GHDL_DEFAULT_PATH", default_path)
+                .env("GHDL_PICK_DIR", if pick_dir { "1" } else { "0" })
+                .output()
+            {
+                if out.status.success() {
+                    let p = trim_posix_trailing_slash(&String::from_utf8_lossy(&out.stdout));
+                    if !p.is_empty() {
+                        return Ok(Some(p));
+                    }
+                }
+            }
+            return Ok(None);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let _ = req;
+        #[allow(unreachable_code)]
         Ok(None)
     })
     .await
@@ -690,6 +851,20 @@ pub struct SaveDialogRequest {
 #[tauri::command]
 pub async fn host_save_dialog(req: SaveDialogRequest) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let script = r#"set targetPath to system attribute "GHDL_TARGET_PATH"
+tell application "Finder" to delete (POSIX file targetPath)"#;
+            if let Ok(status) = Command::new("osascript")
+                .args(["-e", script])
+                .env("GHDL_TARGET_PATH", &path)
+                .status()
+            {
+                if status.success() {
+                    return Ok(());
+                }
+            }
+        }
         #[cfg(target_os = "linux")]
         {
             if find_in_path("zenity").is_some() {
@@ -732,16 +907,36 @@ pub async fn host_save_dialog(req: SaveDialogRequest) -> Result<Option<String>, 
         }
         #[cfg(target_os = "macos")]
         {
-            let script = "POSIX path of (choose file name)";
-            if let Ok(out) = Command::new("osascript").args(["-e", script]).output() {
+            let prompt = req
+                .title
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Save file");
+            let default_path = req
+                .default_path
+                .as_deref()
+                .filter(|p| !p.is_empty() && Path::new(p).exists())
+                .unwrap_or("");
+            let script = r#"set dlgPrompt to system attribute "GHDL_DIALOG_PROMPT"
+set defPath to system attribute "GHDL_DEFAULT_PATH"
+if defPath is not "" then
+  POSIX path of (choose file name with prompt dlgPrompt default location (POSIX file defPath))
+else
+  POSIX path of (choose file name with prompt dlgPrompt)
+end if"#;
+            if let Ok(out) = Command::new("osascript")
+                .args(["-e", script])
+                .env("GHDL_DIALOG_PROMPT", prompt)
+                .env("GHDL_DEFAULT_PATH", default_path)
+                .output()
+            {
                 if out.status.success() {
-                    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    let p = trim_posix_trailing_slash(&String::from_utf8_lossy(&out.stdout));
                     if !p.is_empty() {
                         return Ok(Some(p));
                     }
                 }
             }
-            let _ = req;
         }
         Ok(None)
     })
@@ -755,6 +950,20 @@ pub async fn host_show_notification(title: String, body: String) -> Result<Optio
     let return_id = id.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let script = r#"set targetPath to system attribute "GHDL_TARGET_PATH"
+tell application "Finder" to delete (POSIX file targetPath)"#;
+            if let Ok(status) = Command::new("osascript")
+                .args(["-e", script])
+                .env("GHDL_TARGET_PATH", &path)
+                .status()
+            {
+                if status.success() {
+                    return Ok(());
+                }
+            }
+        }
         #[cfg(target_os = "linux")]
         {
             if find_in_path("notify-send").is_some() {
@@ -788,12 +997,14 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
         }
         #[cfg(target_os = "macos")]
         {
-            let escaped_title = title.replace('\\', "\\\\").replace('"', "\\\"");
-            let escaped_body = body.replace('\\', "\\\\").replace('"', "\\\"");
-            let script = format!(
-                "display notification \"{escaped_body}\" with title \"{escaped_title}\""
-            );
-            let _ = Command::new("osascript").args(["-e", &script]).spawn();
+            let script = r#"set nTitle to system attribute "GHDL_NOTIFY_TITLE"
+set nBody to system attribute "GHDL_NOTIFY_BODY"
+display notification nBody with title nTitle"#;
+            let _ = Command::new("osascript")
+                .args(["-e", script])
+                .env("GHDL_NOTIFY_TITLE", &title)
+                .env("GHDL_NOTIFY_BODY", &body)
+                .spawn();
             return Ok(Some(return_id));
         }
         #[allow(unreachable_code)]
@@ -1096,6 +1307,20 @@ pub async fn host_classify_paths(paths: Vec<String>) -> Result<Vec<PathStorageIn
         {
             Ok(paths.iter().map(|p| classify_windows_path(p)).collect())
         }
+        #[cfg(target_os = "macos")]
+        {
+            let script = r#"set targetPath to system attribute "GHDL_TARGET_PATH"
+tell application "Finder" to delete (POSIX file targetPath)"#;
+            if let Ok(status) = Command::new("osascript")
+                .args(["-e", script])
+                .env("GHDL_TARGET_PATH", &path)
+                .status()
+            {
+                if status.success() {
+                    return Ok(());
+                }
+            }
+        }
         #[cfg(target_os = "linux")]
         {
             let mounts = fs::read_to_string("/proc/self/mountinfo")
@@ -1138,9 +1363,23 @@ pub async fn host_classify_paths(paths: Vec<String>) -> Result<Vec<PathStorageIn
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_from_mount_table, parse_linux_mountinfo, parse_macos_mount_output,
-        validate_external_url,
+        classify_from_mount_table, is_valid_macos_bundle_id, parse_linux_mountinfo,
+        parse_macos_mount_output, trim_posix_trailing_slash, validate_external_url,
     };
+
+    #[test]
+    fn validates_macos_bundle_ids_and_paths() {
+        assert!(is_valid_macos_bundle_id("com.microsoft.VSCode"));
+        assert!(is_valid_macos_bundle_id("dev.zed.Zed-Preview"));
+        assert!(!is_valid_macos_bundle_id(""));
+        assert!(!is_valid_macos_bundle_id("com.bad' || true"));
+        assert!(!is_valid_macos_bundle_id("com.bad space"));
+        assert_eq!(
+            trim_posix_trailing_slash("/Applications/Visual Studio Code.app/\n"),
+            "/Applications/Visual Studio Code.app"
+        );
+        assert_eq!(trim_posix_trailing_slash("/"), "/");
+    }
 
     #[test]
     fn validates_external_url_schemes() {

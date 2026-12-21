@@ -2,7 +2,9 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
@@ -20,12 +22,15 @@ pub const DEEP_LINK_EVENT: &str = "app-deep-link";
 /// Distinct from official GitHub Desktop's `x-github-client` /
 /// `x-github-desktop-auth`, so registering it never collides with an official
 /// installation on the same machine.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub const OAUTH_PROTOCOL_SCHEME: &str = "x-github-desktop-dev-auth";
 
 /// Protocol scheme used by GitHub.com's "Open with GitHub Desktop" links.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub const BROWSER_PROTOCOL_SCHEME: &str = "x-github-client";
 
 static INITIAL_DEEP_LINK: Mutex<Option<String>> = Mutex::new(None);
+static INITIAL_DEEP_LINK_CONSUMED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,21 +70,50 @@ pub fn capture_initial_deep_link() {
 /// Consume the initial cold-start deep-link URL (at most once).
 #[tauri::command]
 pub fn host_take_initial_deep_link() -> Option<String> {
+    INITIAL_DEEP_LINK_CONSUMED.store(true, Ordering::SeqCst);
     INITIAL_DEEP_LINK
         .lock()
         .ok()
         .and_then(|mut guard| guard.take())
 }
 
+/// Check whether a URL uses one of the deep-link schemes handled by GitHub
+/// Desktop Lite.
+pub fn is_supported_deep_link(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("x-github-desktop-dev-auth://")
+        || lower.starts_with("x-github-client://")
+        || lower.starts_with("x-github-desktop-auth://")
+}
+
+/// Handle a deep-link URL delivered directly by the OS (e.g. macOS
+/// `RunEvent::Opened`). Buffers the URL if the frontend has not consumed the
+/// initial deep link yet, or emits immediately if the UI is already listening.
+#[cfg(target_os = "macos")]
+pub fn handle_os_deep_link(app: &AppHandle, url: &str) {
+    if !is_supported_deep_link(url) {
+        return;
+    }
+
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+
+    if INITIAL_DEEP_LINK_CONSUMED.load(Ordering::SeqCst) {
+        let _ = app.emit(DEEP_LINK_EVENT, url.to_string());
+    } else if let Ok(mut guard) = INITIAL_DEEP_LINK.lock() {
+        *guard = Some(url.to_string());
+    }
+}
+
 /// Extract a supported deep-link URL (`x-github-desktop-dev-auth://...` or
 /// `x-github-client://...`) from process arguments.
 pub fn deep_link_from_args() -> Option<String> {
-    std::env::args().skip(1).find(|arg| {
-        let lower = arg.to_ascii_lowercase();
-        lower.starts_with("x-github-desktop-dev-auth://")
-            || lower.starts_with("x-github-client://")
-            || lower.starts_with("x-github-desktop-auth://")
-    })
+    std::env::args()
+        .skip(1)
+        .find(|arg| is_supported_deep_link(arg))
 }
 
 /// If another instance of GitHub Desktop Lite is already running and this
@@ -294,6 +328,7 @@ fn parse_reg_query_default_value(stdout: &str) -> Option<String> {
     None
 }
 
+#[cfg(any(target_os = "windows", target_os = "linux", test))]
 fn classify_protocol_command(current: Option<&str>, expected_exe_or_id: &str) -> &'static str {
     let Some(raw) = current.map(str::trim).filter(|s| !s.is_empty()) else {
         return "none";
@@ -322,6 +357,7 @@ fn read_browser_backup() -> Option<BrowserIntegrationBackup> {
     serde_json::from_str(&data).ok()
 }
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 fn write_browser_backup(previous_command: Option<String>) {
     let backup = BrowserIntegrationBackup { previous_command };
     if let Ok(json) = serde_json::to_string_pretty(&backup) {
@@ -504,67 +540,67 @@ pub fn host_get_browser_integration_status() -> Result<BrowserIntegrationStatus,
 
 #[tauri::command]
 pub fn host_register_browser_integration() -> Result<BrowserIntegrationStatus, String> {
-    let (exe_str, portable_arg) = current_exe_command_parts()?;
-    let status_before = host_get_browser_integration_status()?;
-
-    // Preserve the prior non-Lite handler so the user can always restore
-    // official GitHub Desktop (or remove the key if none existed before).
-    if status_before.registered_by != "lite" {
-        let should_write_backup = match read_browser_backup() {
-            None => true,
-            Some(existing) => {
-                existing.previous_command.is_none() && status_before.current_command.is_some()
-            }
-        };
-        if should_write_backup {
-            write_browser_backup(status_before.current_command.clone());
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let cmd_value = format!("\"{exe_str}\"{portable_arg} \"%1\"");
-        write_windows_browser_protocol(&cmd_value)?;
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let apps_dir = dirs::data_local_dir()
-            .unwrap_or_else(user_data_dir)
-            .join("applications");
-        let _ = fs::create_dir_all(&apps_dir);
-        let desktop_file = apps_dir.join(LINUX_BROWSER_DESKTOP_ID);
-        let entry = format!(
-            "[Desktop Entry]\n\
-             Type=Application\n\
-             Name=GitHub Desktop Lite\n\
-             Exec=\"{exe_str}\"{portable_arg} %u\n\
-             NoDisplay=true\n\
-             MimeType=x-scheme-handler/{BROWSER_PROTOCOL_SCHEME};\n"
-        );
-        fs::write(&desktop_file, entry).map_err(|e| e.to_string())?;
-        let status = Command::new("xdg-mime")
-            .args([
-                "default",
-                LINUX_BROWSER_DESKTOP_ID,
-                &format!("x-scheme-handler/{BROWSER_PROTOCOL_SCHEME}"),
-            ])
-            .status()
-            .map_err(|e| format!("Failed to run xdg-mime: {e}"))?;
-        if !status.success() {
-            return Err("xdg-mime failed to register x-github-client handler".to_string());
-        }
-    }
-
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
-        let _ = (exe_str, portable_arg);
-        return Err(
-            "Browser protocol registration is controlled by macOS app bundle metadata.".to_string(),
-        );
+        Err("Browser protocol registration is controlled by macOS app bundle metadata.".to_string())
     }
 
-    host_get_browser_integration_status()
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    {
+        let (exe_str, portable_arg) = current_exe_command_parts()?;
+        let status_before = host_get_browser_integration_status()?;
+
+        // Preserve the prior non-Lite handler so the user can always restore
+        // official GitHub Desktop (or remove the key if none existed before).
+        if status_before.registered_by != "lite" {
+            let should_write_backup = match read_browser_backup() {
+                None => true,
+                Some(existing) => {
+                    existing.previous_command.is_none() && status_before.current_command.is_some()
+                }
+            };
+            if should_write_backup {
+                write_browser_backup(status_before.current_command.clone());
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let cmd_value = format!("\"{exe_str}\"{portable_arg} \"%1\"");
+            write_windows_browser_protocol(&cmd_value)?;
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let apps_dir = dirs::data_local_dir()
+                .unwrap_or_else(user_data_dir)
+                .join("applications");
+            let _ = fs::create_dir_all(&apps_dir);
+            let desktop_file = apps_dir.join(LINUX_BROWSER_DESKTOP_ID);
+            let entry = format!(
+                "[Desktop Entry]\n\
+                 Type=Application\n\
+                 Name=GitHub Desktop Lite\n\
+                 Exec=\"{exe_str}\"{portable_arg} %u\n\
+                 NoDisplay=true\n\
+                 MimeType=x-scheme-handler/{BROWSER_PROTOCOL_SCHEME};\n"
+            );
+            fs::write(&desktop_file, entry).map_err(|e| e.to_string())?;
+            let status = Command::new("xdg-mime")
+                .args([
+                    "default",
+                    LINUX_BROWSER_DESKTOP_ID,
+                    &format!("x-scheme-handler/{BROWSER_PROTOCOL_SCHEME}"),
+                ])
+                .status()
+                .map_err(|e| format!("Failed to run xdg-mime: {e}"))?;
+            if !status.success() {
+                return Err("xdg-mime failed to register x-github-client handler".to_string());
+            }
+        }
+
+        host_get_browser_integration_status()
+    }
 }
 
 #[tauri::command]
