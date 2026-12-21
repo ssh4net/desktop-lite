@@ -68,6 +68,7 @@ import { AppMenuBar } from './app-menu'
 import { UpdateAvailable, renderBanner } from './banners'
 import { Preferences } from './preferences'
 import { SyncActivityDialog } from './sync-activity/sync-activity-dialog'
+import { SyncStatusBar } from './sync-activity/sync-status-bar'
 import { ImportDesktopRepositoriesDialog } from './import-desktop/import-desktop-repositories-dialog'
 import { CopilotSettingsDialog } from './preferences/copilot-settings-dialog'
 import { CopilotCustomProvidersDialog } from './preferences/copilot-custom-providers-dialog'
@@ -3449,6 +3450,12 @@ export class App extends React.Component<IAppProps, IAppState> {
         {this.renderToolbar()}
         {this.renderBanner()}
         {this.renderRepository()}
+        <SyncStatusBar
+          appStore={this.props.appStore}
+          dispatcher={this.props.dispatcher}
+          repositoryCount={this.state.repositories.length}
+          syncSettings={this.state.syncSettings}
+        />
         {this.renderPopups()}
         {this.renderDragElement()}
       </div>

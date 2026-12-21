@@ -5111,6 +5111,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
     return this.repositorySyncScheduler.getQueueSnapshot()
   }
 
+  public isBackgroundUpdatingPaused(): boolean {
+    return this.repositorySyncScheduler.isPaused
+  }
+
   public _cancelSyncTask(taskId: number) {
     this.syncActivityLog.cancelTask(taskId)
   }
