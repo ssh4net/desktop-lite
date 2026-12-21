@@ -408,6 +408,11 @@ import {
 } from './helpers/repository-sync-scheduler'
 import { SyncActivityLog } from '../sync-activity-log'
 import {
+  isPerfProfilingEnabled,
+  recordPerfConfigSnapshot,
+  recordPerfEvent,
+} from '../perf-profiler'
+import {
   buildExistingRepoPathSet,
   IImportOfficialRepoCandidate,
   IImportOfficialReposProgress,
@@ -4563,11 +4568,38 @@ export class AppStore extends TypedBaseStore<IAppState> {
             lane === 'network'
               ? this.repositorySyncScheduler.beginForegroundNetworkWork()
               : null
+          const fgStart = isPerfProfilingEnabled() ? performance.now() : -1
+          const activeSnap =
+            fgStart >= 0 ? this.syncActivityLog.getSnapshot().active : null
+          let fgError: string | undefined
           try {
             await this.assistedCommits.readers.refresh(repository, () =>
               this.refreshRepositoryCore(repository)
             )
+          } catch (err) {
+            fgError =
+              err instanceof Error
+                ? err.message
+                : typeof err === 'string'
+                ? err
+                : 'Unknown error'
+            throw err
           } finally {
+            if (fgStart >= 0 && activeSnap !== null) {
+              recordPerfEvent({
+                type: 'fg-refresh',
+                ts: Date.now(),
+                repo: repository.alias ?? repository.name,
+                path: repository.path,
+                lane,
+                totalMs: Math.round(performance.now() - fgStart),
+                activeLocal: activeSnap.filter(t => t.lane === 'local').length,
+                activeNetwork: activeSnap.filter(t => t.lane === 'network')
+                  .length,
+                outcome: fgError === undefined ? 'ok' : 'error',
+                error: fgError?.slice(0, 160),
+              })
+            }
             endForegroundNetwork?.()
           }
         } while (entry.pending)
@@ -4778,8 +4810,55 @@ export class AppStore extends TypedBaseStore<IAppState> {
       () => abort.abort()
     )
 
+    const jobStart = performance.now()
+    let pathExistsMs = 0
+    let statusMs: number | null = null
+    let remotesMs: number | null = null
+    let githubPushCheckMs: number | null = null
+    let fetchMs: number | null = null
+    let changedFiles: number | null = null
+    let useLsRemotePreCheck = false
+    const untrackedFilesMode: 'all' | 'normal' =
+      lane === 'network' && this.syncSettings.useNormalUntrackedOnNetwork
+        ? 'normal'
+        : 'all'
+
+    const finishJob = (
+      outcome: 'ok' | 'skipped' | 'cancelled' | 'timeout' | 'error',
+      detail?: string
+    ) => {
+      if (isPerfProfilingEnabled()) {
+        const activeSnap = this.syncActivityLog.getSnapshot().active
+        recordPerfEvent({
+          type: 'sync-job',
+          ts: Date.now(),
+          repo: repository.alias ?? repository.name,
+          path: repository.path,
+          lane,
+          forced,
+          isSelected,
+          pathExistsMs,
+          statusMs,
+          remotesMs,
+          githubPushCheckMs,
+          fetchMs,
+          totalMs: Math.round(performance.now() - jobStart),
+          changedFiles,
+          useLsRemotePreCheck,
+          untrackedFilesMode,
+          activeLocal: activeSnap.filter(t => t.lane === 'local').length,
+          activeNetwork: activeSnap.filter(t => t.lane === 'network').length,
+          outcome,
+          detail,
+        })
+      }
+      this.syncActivityLog.endTask(taskId, outcome, detail)
+    }
+
     try {
+      const existsStart = performance.now()
       const exists = await pathExists(repository.path)
+      pathExistsMs = Math.round(performance.now() - existsStart)
       if (!exists) {
         const record = this.repositorySyncMetadata.recordFailure(
           repository.path,
@@ -4796,12 +4875,12 @@ export class AppStore extends TypedBaseStore<IAppState> {
           storageLane: lane,
         })
         this.emitUpdate()
-        this.syncActivityLog.endTask(taskId, 'error', 'Folder unreachable')
+        finishJob('error', 'Folder unreachable')
         return
       }
 
       if (abort.signal.aborted) {
-        this.syncActivityLog.endTask(taskId, 'cancelled', 'Cancelled')
+        finishJob('cancelled', 'Cancelled')
         return
       }
 
@@ -4812,35 +4891,36 @@ export class AppStore extends TypedBaseStore<IAppState> {
       }
 
       const gitStore = this.gitStoreCache.get(repository)
-      const untrackedFilesMode =
-        lane === 'network' && this.syncSettings.useNormalUntrackedOnNetwork
-          ? 'normal'
-          : 'all'
 
+      const statusStart = performance.now()
       const status = await gitStore.loadStatus({
         propagateErrors: true,
         untrackedFilesMode,
         allowOptionalLocks: false,
         timeoutMs: laneConfig.statusTimeoutSeconds * 1000,
       })
+      statusMs = Math.round(performance.now() - statusStart)
       if (status === null) {
         throw new Error('Git status returned empty')
       }
+      changedFiles = status.workingDirectory.files.length
 
       this.repositorySyncMetadata.recordStatusSuccess(
         repository.path,
         status.branchAheadBehind || null,
-        status.workingDirectory.files.length
+        changedFiles
       )
       this.updateSidebarIndicator(repository, status)
       this.emitUpdate()
 
       if (abort.signal.aborted) {
-        this.syncActivityLog.endTask(taskId, 'cancelled', 'Cancelled')
+        finishJob('cancelled', 'Cancelled')
         return
       }
 
+      const remotesStart = performance.now()
       await gitStore.loadRemotes()
+      remotesMs = Math.round(performance.now() - remotesStart)
       if (
         gitStore.currentRemote === null &&
         gitStore.defaultRemote === null &&
@@ -4852,11 +4932,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         )
         this.updateSidebarIndicator(repository, status)
         this.emitUpdate()
-        this.syncActivityLog.endTask(
-          taskId,
-          'ok',
-          `${status.workingDirectory.files.length} changed (local-only)`
-        )
+        finishJob('ok', `${changedFiles} changed (local-only)`)
         return
       }
 
@@ -4871,11 +4947,13 @@ export class AppStore extends TypedBaseStore<IAppState> {
             kind: 'ls-remote',
             label: 'Checking GitHub push timestamp…',
           })
+          const ghStart = performance.now()
           const lastPush = await inferLastPushForRepository(
             this.accounts,
             gitStore,
             repository
           )
+          githubPushCheckMs = Math.round(performance.now() - ghStart)
           if (
             lastPush !== null &&
             lastFetchAt !== null &&
@@ -4891,7 +4969,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       }
 
       if (abort.signal.aborted) {
-        this.syncActivityLog.endTask(taskId, 'cancelled', 'Cancelled')
+        finishJob('cancelled', 'Cancelled')
         return
       }
 
@@ -4902,15 +4980,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
         )
         this.updateSidebarIndicator(repository, status)
         this.emitUpdate()
-        this.syncActivityLog.endTask(
-          taskId,
-          'skipped',
-          'No new pushes since last fetch'
-        )
+        finishJob('skipped', 'No new pushes since last fetch')
         return
       }
 
-      const useLsRemotePreCheck =
+      useLsRemotePreCheck =
         !forced &&
         lane === 'network' &&
         this.syncSettings.useLsRemotePreCheckOnNetwork
@@ -4922,19 +4996,17 @@ export class AppStore extends TypedBaseStore<IAppState> {
           : 'Fetching remote…',
       })
 
+      const fetchStart = performance.now()
       const aheadBehind = await this.fetchRepositoryForBackgroundUpdate(
         repository,
         laneConfig.fetchTimeoutSeconds * 1000,
         useLsRemotePreCheck,
         abort
       )
+      fetchMs = Math.round(performance.now() - fetchStart)
 
       if (abort.signal.aborted) {
-        this.syncActivityLog.endTask(
-          taskId,
-          'cancelled',
-          'Yielded to foreground operation'
-        )
+        finishJob('cancelled', 'Yielded to foreground operation')
         return
       }
 
@@ -4947,8 +5019,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       const record = this.repositorySyncMetadata.get(repository.path)
       lookup.set(repository.id, {
         aheadBehind,
-        changedFilesCount:
-          existing?.changedFilesCount ?? status.workingDirectory.files.length,
+        changedFilesCount: existing?.changedFilesCount ?? changedFiles,
         lastStatusAt: record.lastStatusAt,
         lastFetchAt: record.lastFetchAt,
         lastSyncError: record.lastError,
@@ -4964,14 +5035,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
         aheadBehind && (aheadBehind.ahead > 0 || aheadBehind.behind > 0)
           ? ` (+${aheadBehind.ahead}/-${aheadBehind.behind})`
           : ''
-      this.syncActivityLog.endTask(
-        taskId,
-        'ok',
-        `${status.workingDirectory.files.length} changed${abText}`
-      )
+      finishJob('ok', `${changedFiles} changed${abText}`)
     } catch (err) {
       if (abort.signal.aborted) {
-        this.syncActivityLog.endTask(taskId, 'cancelled', 'Cancelled')
+        finishJob('cancelled', 'Cancelled')
         return
       }
       const message =
@@ -4981,7 +5048,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
           ? err
           : 'Unknown sync error'
       const outcome = /ETIMEDOUT|timed out/i.test(message) ? 'timeout' : 'error'
-      this.syncActivityLog.endTask(taskId, outcome, message)
+      finishJob(outcome, message)
       throw err
     }
   }
@@ -5064,6 +5131,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   public _updateSyncSettings(settings: ISyncSettings) {
     this.syncSettings = saveSyncSettings(settings)
+    recordPerfConfigSnapshot(this.syncSettings, this.repositories.length)
     this.refreshSidebarSyncMetadata()
     this.repositorySyncScheduler.notifyChanged()
     this.emitUpdate()

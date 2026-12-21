@@ -309,3 +309,30 @@
     color: var(--text-color);
   }
 }
+
+.developer-profiling-section {
+  .developer-log-info-box {
+    margin: var(--spacing) 0;
+    padding: var(--spacing-half) var(--spacing);
+    border: var(--base-border);
+    border-radius: var(--border-radius);
+    background-color: var(--box-alt-background-color);
+    font-size: var(--font-size-sm);
+    line-height: 1.5;
+  }
+
+  .developer-log-path {
+    word-break: break-all;
+  }
+
+  .developer-log-stats {
+    margin-top: var(--spacing-third);
+    color: var(--text-secondary-color);
+  }
+
+  .developer-log-actions {
+    gap: var(--spacing-half);
+    flex-wrap: wrap;
+    margin-bottom: var(--spacing-half);
+  }
+}

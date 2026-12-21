@@ -9,4 +9,5 @@ export enum PreferencesTab {
   SyncAndStorage,
   Advanced,
   Accessibility,
+  Developer,
 }

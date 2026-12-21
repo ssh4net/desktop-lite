@@ -10,6 +10,11 @@ import {
 
 import { assertNever } from '../fatal-error'
 import * as GitPerf from '../../ui/lib/git-perf'
+import {
+  isPerfProfilingEnabled,
+  recordPerfEvent,
+  sanitizeGitArgsForPerfLog,
+} from '../perf-profiler'
 import * as Path from 'path'
 import { isErrnoException } from '../errno-exception'
 import { kStringMaxLength } from 'buffer'
@@ -318,6 +323,7 @@ export async function git(
     withGitExecutionEnvironment(
       async env => {
         const commandName = `${name}: git ${args.join(' ')}`
+        const profileStart = isPerfProfilingEnabled() ? performance.now() : -1
         const result = await GitPerf.measure(commandName, () => {
           verifyRepositoryGitSpawnFence()
           return exec(args, path, {
@@ -337,6 +343,26 @@ export async function git(
             },
           })
         }).catch(err => {
+          if (profileStart >= 0) {
+            const errMsg =
+              err instanceof Error
+                ? err.message
+                : typeof err === 'string'
+                ? err
+                : 'Unknown error'
+            recordPerfEvent({
+              type: 'git-cmd',
+              ts: Date.now(),
+              name,
+              cmd: sanitizeGitArgsForPerfLog(args),
+              path,
+              durationMs: Math.round(performance.now() - profileStart),
+              exitCode: null,
+              isBackground: Boolean(opts.isBackgroundTask),
+              timedOut: /ETIMEDOUT|timed out/i.test(errMsg),
+              error: errMsg.slice(0, 160),
+            })
+          }
           // If this is an exception thrown by Node.js (as opposed to
           // dugite) let's keep the salient details but include the name of
           // the operation.
@@ -363,6 +389,20 @@ export async function git(
 
           throw err
         })
+
+        if (profileStart >= 0) {
+          recordPerfEvent({
+            type: 'git-cmd',
+            ts: Date.now(),
+            name,
+            cmd: sanitizeGitArgsForPerfLog(args),
+            path,
+            durationMs: Math.round(performance.now() - profileStart),
+            exitCode: result.exitCode,
+            isBackground: Boolean(opts.isBackgroundTask),
+            timedOut: false,
+          })
+        }
 
         const exitCode = result.exitCode
 

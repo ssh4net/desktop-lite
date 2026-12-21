@@ -1,7 +1,9 @@
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
@@ -1103,6 +1105,127 @@ pub fn host_keyring_delete(service: String, account: String) -> Result<bool, Str
     Ok(removed)
 }
 
+const PERF_LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
+static PERF_LOG_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerfLogInfo {
+    pub log_path: String,
+    pub log_dir: String,
+    pub size_bytes: u64,
+    pub line_count: u64,
+    pub rotated_size_bytes: u64,
+}
+
+fn perf_log_paths_in(logs_dir: &Path) -> (PathBuf, PathBuf) {
+    (
+        logs_dir.join("perf-profile.jsonl"),
+        logs_dir.join("perf-profile.1.jsonl"),
+    )
+}
+
+fn append_perf_log_lines_to(
+    logs_dir: &Path,
+    lines: &[String],
+    max_bytes: u64,
+) -> Result<(), String> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(logs_dir).map_err(|e| format!("Failed to create logs directory: {e}"))?;
+    let (active_path, rotated_path) = perf_log_paths_in(logs_dir);
+
+    let mut payload = String::new();
+    for line in lines {
+        let clean = line.replace(['\r', '\n'], " ");
+        let trimmed = clean.trim();
+        if !trimmed.is_empty() {
+            payload.push_str(trimmed);
+            payload.push('\n');
+        }
+    }
+    if payload.is_empty() {
+        return Ok(());
+    }
+
+    let existing_size = fs::metadata(&active_path).map(|m| m.len()).unwrap_or(0);
+    if existing_size > 0 && existing_size.saturating_add(payload.len() as u64) > max_bytes {
+        let _ = fs::remove_file(&rotated_path);
+        let _ = fs::rename(&active_path, &rotated_path);
+    }
+
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&active_path)
+        .map_err(|e| format!("Failed to open performance log: {e}"))?;
+    file.write_all(payload.as_bytes())
+        .map_err(|e| format!("Failed to write performance log: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn host_perf_log_append(lines: Vec<String>) -> Result<(), String> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = PERF_LOG_LOCK
+            .lock()
+            .map_err(|_| "Performance log lock poisoned".to_string())?;
+        let logs_dir = user_data_dir().join("logs");
+        append_perf_log_lines_to(&logs_dir, &lines, PERF_LOG_MAX_BYTES)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn host_perf_log_info() -> Result<PerfLogInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = PERF_LOG_LOCK
+            .lock()
+            .map_err(|_| "Performance log lock poisoned".to_string())?;
+        let logs_dir = user_data_dir().join("logs");
+        let (active_path, rotated_path) = perf_log_paths_in(&logs_dir);
+        let size_bytes = fs::metadata(&active_path).map(|m| m.len()).unwrap_or(0);
+        let rotated_size_bytes = fs::metadata(&rotated_path).map(|m| m.len()).unwrap_or(0);
+        let line_count = if size_bytes > 0 {
+            fs::read(&active_path)
+                .map(|bytes| bytes.iter().filter(|&&b| b == b'\n').count() as u64)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        Ok(PerfLogInfo {
+            log_path: active_path.to_string_lossy().into_owned(),
+            log_dir: logs_dir.to_string_lossy().into_owned(),
+            size_bytes,
+            line_count,
+            rotated_size_bytes,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn host_perf_log_clear() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = PERF_LOG_LOCK
+            .lock()
+            .map_err(|_| "Performance log lock poisoned".to_string())?;
+        let logs_dir = user_data_dir().join("logs");
+        let (active_path, rotated_path) = perf_log_paths_in(&logs_dir);
+        let _ = fs::remove_file(&active_path);
+        let _ = fs::remove_file(&rotated_path);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub fn host_log(level: String, message: String) {
     if std::env::var_os("GITHUB_DESKTOP_TRACE_LOG").is_some() || level == "error" {
@@ -1363,9 +1486,39 @@ tell application "Finder" to delete (POSIX file targetPath)"#;
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_from_mount_table, is_valid_macos_bundle_id, parse_linux_mountinfo,
-        parse_macos_mount_output, trim_posix_trailing_slash, validate_external_url,
+        append_perf_log_lines_to, classify_from_mount_table, is_valid_macos_bundle_id,
+        parse_linux_mountinfo, parse_macos_mount_output, perf_log_paths_in,
+        trim_posix_trailing_slash, validate_external_url,
     };
+
+    #[test]
+    fn appends_and_rotates_perf_log() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("ghdl-perf-log-test-{nanos}"));
+        let (active, rotated) = perf_log_paths_in(&dir);
+
+        assert!(
+            append_perf_log_lines_to(&dir, &[r#"{"type":"git-cmd","ms":12}"#.to_string()], 64)
+                .is_ok()
+        );
+        assert!(active.is_file());
+        assert!(!rotated.exists());
+
+        // Trigger rotation past 64 bytes
+        assert!(append_perf_log_lines_to(
+            &dir,
+            &[r#"{"type":"sync-job","repo":"PHOTONIA","totalMs":1234}"#.to_string()],
+            64
+        )
+        .is_ok());
+        assert!(active.is_file());
+        assert!(rotated.is_file());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn validates_macos_bundle_ids_and_paths() {

@@ -5,6 +5,7 @@ import { Dispatcher } from '../dispatcher'
 import { TabBar, TabBarType } from '../tab-bar'
 import { Accounts } from './accounts'
 import { Advanced } from './advanced'
+import { DeveloperPreferences } from './developer'
 import { SyncPreferences } from './sync'
 import { ISyncSettings } from '../../models/sync-settings'
 import { Git } from './git'
@@ -446,6 +447,10 @@ export class Preferences extends React.Component<
               <Octicon className="icon" symbol={octicons.accessibility} />
               Accessibility
             </span>
+            <span id={this.getTabId(PreferencesTab.Developer)}>
+              <Octicon className="icon" symbol={octicons.beaker} />
+              Developer
+            </span>
           </TabBar>
 
           {this.renderActiveTab()}
@@ -487,6 +492,9 @@ export class Preferences extends React.Component<
         break
       case PreferencesTab.Accessibility:
         suffix = 'accessibility'
+        break
+      case PreferencesTab.Developer:
+        suffix = 'developer'
         break
       default:
         return assertNever(tab, `Unknown tab type: ${tab}`)
@@ -805,6 +813,15 @@ export class Preferences extends React.Component<
             showDiffCheckMarks={this.state.showDiffCheckMarks}
             onShowDiffCheckMarksChanged={this.onShowDiffCheckMarksChanged}
             onUnderlineLinksChanged={this.onUnderlineLinksChanged}
+          />
+        )
+        break
+      case PreferencesTab.Developer:
+        View = (
+          <DeveloperPreferences
+            repositoryCount={this.props.repositories.length}
+            syncSettings={this.state.syncSettings}
+            onOpenSyncActivity={this.onOpenSyncActivity}
           />
         )
         break
