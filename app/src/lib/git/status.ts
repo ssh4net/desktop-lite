@@ -194,6 +194,10 @@ export interface IStatusOptions {
   readonly allowOptionalLocks?: boolean
   /** Optional subprocess timeout in milliseconds. */
   readonly timeoutMs?: number
+  /** Optional abort signal to preempt long-running status scans. */
+  readonly signal?: AbortSignal
+  /** Whether this status check is running as a background sync task. */
+  readonly isBackgroundTask?: boolean
 }
 
 /**
@@ -257,6 +261,8 @@ export async function getStatus(
     successExitCodes: new Set(rejectOnError ? [0] : [0, 128]),
     encoding: 'buffer',
     timeoutMs: options.timeoutMs,
+    signal: options.signal,
+    isBackgroundTask: options.isBackgroundTask,
   })
 
   if (exitCode === 128) {

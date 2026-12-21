@@ -1284,6 +1284,8 @@ export class GitStore extends BaseStore {
     readonly untrackedFilesMode?: 'all' | 'normal' | 'no'
     readonly allowOptionalLocks?: boolean
     readonly timeoutMs?: number
+    readonly signal?: AbortSignal
+    readonly isBackgroundTask?: boolean
   }): Promise<IStatusResult | null> {
     return withRepositoryGitOperation(this.repository.path, 'read', () =>
       this.loadStatusCore(options)
@@ -1295,6 +1297,8 @@ export class GitStore extends BaseStore {
     readonly untrackedFilesMode?: 'all' | 'normal' | 'no'
     readonly allowOptionalLocks?: boolean
     readonly timeoutMs?: number
+    readonly signal?: AbortSignal
+    readonly isBackgroundTask?: boolean
   }): Promise<IStatusResult | null> {
     const strict =
       options?.propagateErrors === true || getRepositoryGitErrorPropagation()
@@ -1303,6 +1307,8 @@ export class GitStore extends BaseStore {
       untrackedFilesMode: options?.untrackedFilesMode,
       allowOptionalLocks: options?.allowOptionalLocks,
       timeoutMs: options?.timeoutMs,
+      signal: options?.signal,
+      isBackgroundTask: options?.isBackgroundTask,
       rejectOnError: strict,
     }
     const status = strict

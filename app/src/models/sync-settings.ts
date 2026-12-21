@@ -2,7 +2,7 @@ import { getObject, setObject } from '../lib/local-storage'
 
 export type StorageLane = 'local' | 'network'
 
-export type RepositoryStorageOverride = 'auto' | 'local' | 'network'
+export type RepositoryStorageOverride = 'auto' | 'local' | 'network' | 'manual'
 
 export type StorageResolutionReason =
   | 'repo-override'
@@ -78,7 +78,7 @@ export const DEFAULT_LOCAL_LANE_CONFIG: ILaneSyncConfig = {
   maxIntervalMinutes: 240,
   idleScaleMinutes: 60,
   concurrency: 2,
-  statusTimeoutSeconds: 15,
+  statusTimeoutSeconds: 30,
   fetchTimeoutSeconds: 45,
 }
 
@@ -207,7 +207,7 @@ function sanitizeOverrides(
   }
   const out: Record<string, RepositoryStorageOverride> = {}
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (v === 'auto' || v === 'local' || v === 'network') {
+    if (v === 'auto' || v === 'local' || v === 'network' || v === 'manual') {
       const key = normalizePathForMatching(k)
       if (key.length > 0 && v !== 'auto') {
         out[key] = v
@@ -343,6 +343,14 @@ function pathMatchesPrefix(
  * 3. Non-root OS auto-detection (`osDetectedKind`)
  * 4. Default (`local`)
  */
+export function isRepositoryBackgroundSyncDisabled(
+  repoPath: string,
+  settings: ISyncSettings
+): boolean {
+  const normRepo = normalizePathForMatching(repoPath)
+  return settings.repositoryOverrides[normRepo] === 'manual'
+}
+
 export function resolveStorageLane(
   repoPath: string,
   settings: ISyncSettings,

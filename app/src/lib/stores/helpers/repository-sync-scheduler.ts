@@ -2,6 +2,7 @@ import { Repository } from '../../../models/repository'
 import {
   computeLogarithmicIntervalMs,
   ILaneSyncConfig,
+  isRepositoryBackgroundSyncDisabled,
   ISyncSettings,
   StorageLane,
 } from '../../../models/sync-settings'
@@ -242,6 +243,9 @@ export class RepositorySyncScheduler {
     }
 
     const settings = this.getSettings()
+    if (isRepositoryBackgroundSyncDisabled(repository.path, settings)) {
+      return Number.MAX_SAFE_INTEGER
+    }
     const { lane } = resolveRepositoryStorageLane(repository.path, settings)
     const laneConfig =
       lane === 'network' ? settings.networkLane : settings.localLane
@@ -316,6 +320,12 @@ export class RepositorySyncScheduler {
 
     for (const repo of repos) {
       if (repo.missing) {
+        continue
+      }
+      if (
+        !this.forcedRepoIds.has(repo.id) &&
+        isRepositoryBackgroundSyncDisabled(repo.path, settings)
+      ) {
         continue
       }
       if (this.activeLocal.has(repo.id) || this.activeNetwork.has(repo.id)) {

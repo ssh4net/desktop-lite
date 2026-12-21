@@ -127,6 +127,7 @@ export async function exec(
       env: options?.env,
       isGit: true,
       stdinData: options?.stdin,
+      nullStdin: options?.stdin === undefined,
       timeoutMs: options?.timeoutMs,
     })
 

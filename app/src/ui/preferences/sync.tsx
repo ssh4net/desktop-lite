@@ -239,17 +239,25 @@ class RepoLaneRow extends React.Component<IRepoLaneRowProps> {
             <span
               className={`sync-lane-badge sync-lane-badge-${resolved.lane}`}
             >
-              {resolved.lane === 'network' ? 'Network' : 'Local'}
+              {override === 'manual'
+                ? 'Manual only'
+                : resolved.lane === 'network'
+                ? 'Network'
+                : 'Local'}
             </span>
           </div>
           <div className="sync-repo-path">
-            {repository.path} · {resolved.detail}
+            {repository.path} ·{' '}
+            {override === 'manual'
+              ? 'Background sync disabled'
+              : resolved.detail}
           </div>
         </div>
         <Select value={override} onChange={this.onSelectChanged}>
           <option value="auto">Auto ({resolved.lane})</option>
           <option value="local">Force Local</option>
           <option value="network">Force Network</option>
+          <option value="manual">Manual only (skip bg sync)</option>
         </Select>
       </div>
     )

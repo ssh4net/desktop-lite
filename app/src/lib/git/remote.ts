@@ -1,3 +1,6 @@
+import { join } from 'path'
+import { homedir } from 'os'
+import { stat } from 'fs/promises'
 import { git, IGitStringExecutionOptions } from './core'
 import { GitError } from 'dugite'
 
@@ -5,6 +8,37 @@ import { Repository } from '../../models/repository'
 import { IRemote } from '../../models/remote'
 import { envForRemoteOperation } from './environment'
 import { getSymbolicRef } from './refs'
+
+interface IRemotesCacheEntry {
+  readonly mtimeKey: string
+  readonly remotes: ReadonlyArray<IRemote>
+}
+
+const remotesCache = new Map<string, IRemotesCacheEntry>()
+
+async function getConfigMtimeKey(
+  repository: Repository
+): Promise<string | null> {
+  const gitDir = repository.gitDir ?? join(repository.path, '.git')
+  const repoConfigPath = join(gitDir, 'config')
+  const globalConfigPath = join(homedir(), '.gitconfig')
+  try {
+    const repoStat = await stat(repoConfigPath)
+    if (!repoStat.isFile()) {
+      return null
+    }
+    const globalMtime = await stat(globalConfigPath)
+      .then(s => `${s.mtimeMs}:${s.size}`)
+      .catch(() => 'none')
+    return `${repoStat.mtimeMs}:${repoStat.size}|${globalMtime}`
+  } catch {
+    return null
+  }
+}
+
+export function invalidateRemotesCache(repository: Repository): void {
+  remotesCache.delete(repository.path)
+}
 
 /**
  * List the remotes, sorted alphabetically by `name`, for a repository.
@@ -17,6 +51,15 @@ export async function getRemotes(
   repository: Repository,
   options?: Pick<IGitStringExecutionOptions, 'env'>
 ): Promise<ReadonlyArray<IRemote>> {
+  const canCache = options?.env === undefined
+  const mtimeKey = canCache ? await getConfigMtimeKey(repository) : null
+  if (mtimeKey !== null) {
+    const cached = remotesCache.get(repository.path)
+    if (cached !== undefined && cached.mtimeKey === mtimeKey) {
+      return cached.remotes
+    }
+  }
+
   // Config queries also work outside repositories, where they can still return
   // global remotes. Preserve the empty result for non-repository directories.
   const result = await git(
@@ -88,6 +131,10 @@ export async function getRemotes(
     remotes.push({ name, url: stdout.slice(0, -1) })
   }
 
+  if (mtimeKey !== null) {
+    remotesCache.set(repository.path, { mtimeKey, remotes })
+  }
+
   return remotes
 }
 
@@ -98,6 +145,7 @@ export async function addRemote(
   url: string
 ): Promise<IRemote> {
   await git(['remote', 'add', '--', name, url], repository.path, 'addRemote')
+  invalidateRemotesCache(repository)
 
   return { url, name }
 }
@@ -117,6 +165,7 @@ export async function removeRemote(
     'removeRemote',
     options
   )
+  invalidateRemotesCache(repository)
 }
 
 /** Changes the URL for the remote that matches the given name  */
@@ -130,6 +179,7 @@ export async function setRemoteURL(
     repository.path,
     'setRemoteURL'
   )
+  invalidateRemotesCache(repository)
   return true
 }
 

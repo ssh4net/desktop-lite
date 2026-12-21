@@ -170,7 +170,10 @@ export class SyncStatusBar extends React.Component<
       )
     } else {
       const nextDueEntry = queue.find(
-        e => !e.repository.missing && e.nextDueAt > now
+        e =>
+          !e.repository.missing &&
+          e.nextDueAt > now &&
+          e.nextDueAt < Number.MAX_SAFE_INTEGER
       )
       const nextLabel =
         nextDueEntry !== undefined

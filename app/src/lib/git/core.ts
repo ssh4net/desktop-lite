@@ -334,9 +334,11 @@ export async function git(
               // have TERM set Git won't consider us as a smart terminal.
               // See https://github.com/git/git/blob/a7312d1a2/editor.c#L11-L15
               TERM: 'dumb',
-              // Never allow Git Credential Manager to pop up interactive
-              // account-picker / sign-in windows during background tasks.
-              ...(opts.isBackgroundTask ? { GCM_INTERACTIVE: 'never' } : {}),
+              // Never allow Git Credential Manager or terminal prompts to pop up
+              // or hang waiting for input during background tasks.
+              ...(opts.isBackgroundTask
+                ? { GCM_INTERACTIVE: 'never', GIT_TERMINAL_PROMPT: '0' }
+                : {}),
               ...opts.env,
               ...getRepositoryGitReadEnvironment(),
               ...env,

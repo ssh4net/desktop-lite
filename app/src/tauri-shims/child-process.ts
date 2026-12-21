@@ -35,6 +35,7 @@ export interface ISpawnOptions {
   readonly maxBuffer?: number
   readonly isGit?: boolean
   readonly stdinData?: string | Buffer
+  readonly nullStdin?: boolean
   readonly timeoutMs?: number
 }
 
@@ -216,6 +217,7 @@ export function spawn(
             options.stdinData !== undefined
               ? bufferToBase64(options.stdinData)
               : null,
+          nullStdin: options.nullStdin ?? false,
           maxBuffer: null,
           timeoutMs:
             typeof options.timeoutMs === 'number' && options.timeoutMs > 0

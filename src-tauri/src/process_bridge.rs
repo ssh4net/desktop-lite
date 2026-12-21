@@ -15,6 +15,10 @@ use tauri::{AppHandle, Emitter, State};
 const GIT_BINARY_ENV: &str = "GITHUB_DESKTOP_GIT";
 
 /// Locate the system `git` binary without shipping a bundled copy.
+///
+/// On Windows, prefers `...\Git\mingw64\bin\git.exe` over the `cmd\git.exe`
+/// wrapper when both exist so every Git invocation avoids an extra wrapper
+/// process spawn.
 pub fn resolve_system_git() -> String {
     if let Ok(explicit) = std::env::var(GIT_BINARY_ENV) {
         if !explicit.is_empty() {
@@ -23,10 +27,137 @@ pub fn resolve_system_git() -> String {
     }
 
     if let Some(found) = find_in_path("git") {
+        #[cfg(windows)]
+        {
+            if let Some(direct) = resolve_windows_direct_git(&found) {
+                return direct.to_string_lossy().into_owned();
+            }
+        }
         return found.to_string_lossy().into_owned();
     }
 
     "git".to_string()
+}
+
+#[cfg(windows)]
+fn resolve_windows_direct_git(found: &std::path::Path) -> Option<PathBuf> {
+    let parent = found.parent()?;
+    if parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.eq_ignore_ascii_case("cmd"))
+        .unwrap_or(false)
+    {
+        let root = parent.parent()?;
+        for candidate in [
+            root.join("mingw64").join("bin").join("git.exe"),
+            root.join("mingw32").join("bin").join("git.exe"),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+mod process_tree {
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command};
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    /// RAII Windows Job Object that guarantees every child and grandchild
+    /// process (`mingw64\bin\git.exe`, `git-remote-https.exe`, `ssh.exe`,
+    /// credential helpers) terminates atomically on timeout, cancel, or drop.
+    pub struct ProcessJob {
+        handle: HANDLE,
+    }
+
+    // SAFETY: Win32 job object handles are kernel handles safe to send/close
+    // across threads.
+    unsafe impl Send for ProcessJob {}
+    unsafe impl Sync for ProcessJob {}
+
+    impl ProcessJob {
+        pub fn attach(child: &Child) -> Option<Self> {
+            // SAFETY: Passing `None` security attributes and null name creates
+            // an anonymous job object owned by this process.
+            let handle = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.ok()?;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: `info` matches `JobObjectExtendedLimitInformation`.
+            let _ = unsafe {
+                SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            let proc_handle = HANDLE(child.as_raw_handle());
+            // SAFETY: `proc_handle` is borrowed from the live `Child`.
+            if unsafe { AssignProcessToJobObject(handle, proc_handle) }.is_err() {
+                let _ = unsafe { CloseHandle(handle) };
+                return None;
+            }
+            Some(Self { handle })
+        }
+
+        pub fn terminate(&self) {
+            // SAFETY: `self.handle` remains valid until `Drop`.
+            let _ = unsafe { TerminateJobObject(self.handle, 1) };
+        }
+    }
+
+    impl Drop for ProcessJob {
+        fn drop(&mut self) {
+            // SAFETY: `self.handle` is owned exclusively by `self`.
+            let _ = unsafe { CloseHandle(self.handle) };
+        }
+    }
+
+    pub fn kill_tree(child: &mut Child, job: Option<&ProcessJob>) {
+        if let Some(j) = job {
+            j.terminate();
+        } else {
+            // Fallback if job assignment was unavailable: terminate tree via taskkill.
+            let pid = child.id().to_string();
+            let _ = Command::new("taskkill")
+                .args(["/PID", &pid, "/T", "/F"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+        let _ = child.kill();
+    }
+}
+
+#[cfg(not(windows))]
+mod process_tree {
+    use std::process::{Child, Command};
+
+    pub struct ProcessJob;
+
+    impl ProcessJob {
+        pub fn attach(_child: &Child) -> Option<Self> {
+            Some(Self)
+        }
+    }
+
+    pub fn kill_tree(child: &mut Child, _job: Option<&ProcessJob>) {
+        let pid = child.id().to_string();
+        let _ = Command::new("pkill").args(["-9", "-P", &pid]).status();
+        let _ = child.kill();
+    }
 }
 
 /// Pure-Rust PATH lookup (replaces the `which` Node package).
@@ -107,6 +238,10 @@ pub struct ProcExecRequest {
     /// `None` values remove the variable from the child environment.
     pub env: Option<HashMap<String, Option<String>>>,
     pub stdin_b64: Option<String>,
+    /// When true (and `stdin_b64` is None), bind stdin to `Stdio::null()` so
+    /// subprocesses (e.g. `ssh.exe` during background `git fetch`) immediately
+    /// receive EOF instead of blocking forever waiting for interactive input.
+    pub null_stdin: Option<bool>,
     pub max_buffer: Option<usize>,
     pub timeout_ms: Option<u64>,
 }
@@ -139,6 +274,15 @@ struct ProcExitEvent {
 struct ActiveProcess {
     stdin: Mutex<Option<ChildStdin>>,
     child: Mutex<Child>,
+    job: Option<process_tree::ProcessJob>,
+}
+
+impl ActiveProcess {
+    fn kill_tree(&self) {
+        if let Ok(mut child) = self.child.lock() {
+            process_tree::kill_tree(&mut child, self.job.as_ref());
+        }
+    }
 }
 
 pub struct ProcessManager {
@@ -160,8 +304,8 @@ impl ProcessManager {
             Err(_) => return,
         };
         for proc_handle in procs {
+            proc_handle.kill_tree();
             if let Ok(mut child) = proc_handle.child.lock() {
-                let _ = child.kill();
                 let _ = child.wait();
             }
         }
@@ -312,6 +456,38 @@ fn build_command(req: &ProcExecRequest) -> (String, Command) {
 
     #[cfg(windows)]
     {
+        if is_git {
+            if let Some(bin_dir) = std::path::Path::new(&program).parent() {
+                if let Some(mingw_dir) = bin_dir.parent() {
+                    if let Some(git_root) = mingw_dir.parent() {
+                        let usr_bin = git_root.join("usr").join("bin");
+                        if usr_bin.is_dir() {
+                            let existing_path = req
+                                .env
+                                .as_ref()
+                                .and_then(|m| m.get("PATH").or_else(|| m.get("Path")))
+                                .and_then(|v| v.as_deref())
+                                .map(std::ffi::OsString::from)
+                                .or_else(|| std::env::var_os("PATH"))
+                                .unwrap_or_default();
+                            let mut dirs: Vec<PathBuf> =
+                                std::env::split_paths(&existing_path).collect();
+                            for extra in [bin_dir.to_path_buf(), usr_bin] {
+                                let lower_extra = extra.to_string_lossy().to_ascii_lowercase();
+                                if !dirs.iter().any(|d| {
+                                    d.to_string_lossy().to_ascii_lowercase() == lower_extra
+                                }) {
+                                    dirs.push(extra);
+                                }
+                            }
+                            if let Ok(joined) = std::env::join_paths(dirs) {
+                                cmd.env("PATH", joined);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
@@ -381,6 +557,7 @@ pub async fn proc_exec(req: ProcExecRequest) -> Result<ProcExecResult, ProcError
         .stderr(Stdio::piped());
 
         let mut child = cmd.spawn().map_err(|e| ProcError::from_io(e, &program))?;
+        let job = process_tree::ProcessJob::attach(&child);
 
         if let Some(stdin_b64) = req.stdin_b64 {
             let bytes = BASE64.decode(stdin_b64.as_bytes()).map_err(|e| ProcError {
@@ -415,10 +592,8 @@ pub async fn proc_exec(req: ProcExecRequest) -> Result<ProcExecResult, ProcError
                     Ok(Some(st)) => break st,
                     Ok(None) => {
                         if Instant::now() >= deadline {
-                            let _ = child.kill();
+                            process_tree::kill_tree(&mut child, job.as_ref());
                             let _ = child.wait();
-                            let _ = stdout_thread.join();
-                            let _ = stderr_thread.join();
                             return Err(ProcError {
                                 code: "ETIMEDOUT".to_string(),
                                 message: format!("Process '{program}' timed out after {ms}ms"),
@@ -468,11 +643,17 @@ pub fn proc_spawn(
 ) -> Result<u64, ProcError> {
     validate_exec_request(&req)?;
     let (program, mut cmd) = build_command(&req);
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let use_null_stdin = req.stdin_b64.is_none() && req.null_stdin.unwrap_or(false);
+    cmd.stdin(if use_null_stdin {
+        Stdio::null()
+    } else {
+        Stdio::piped()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().map_err(|e| ProcError::from_io(e, &program))?;
+    let job = process_tree::ProcessJob::attach(&child);
 
     let id = manager.next_id.fetch_add(1, Ordering::Relaxed);
     let mut stdin = child.stdin.take();
@@ -492,6 +673,7 @@ pub fn proc_spawn(
     let handle = Arc::new(ActiveProcess {
         stdin: Mutex::new(stdin),
         child: Mutex::new(child),
+        job,
     });
 
     if let Ok(mut map) = manager.active.lock() {
@@ -560,9 +742,7 @@ pub fn proc_spawn(
             if let Ok((done, _)) = wait_res {
                 if !*done {
                     wd_timed_out.store(true, Ordering::SeqCst);
-                    if let Ok(mut c) = wd_handle.child.lock() {
-                        let _ = c.kill();
-                    }
+                    wd_handle.kill_tree();
                 }
             }
         });
@@ -677,9 +857,7 @@ pub fn proc_kill(manager: State<'_, Arc<ProcessManager>>, id: u64) -> Result<(),
         .and_then(|map| map.get(&id).cloned());
 
     if let Some(handle) = handle {
-        if let Ok(mut child) = handle.child.lock() {
-            let _ = child.kill();
-        }
+        handle.kill_tree();
     }
     Ok(())
 }

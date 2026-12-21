@@ -710,6 +710,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
     number,
     { promise: Promise<void>; abort: AbortController }
   >()
+  private readonly activeBackgroundNetworkAborts = new Map<
+    number,
+    AbortController
+  >()
 
   private showWelcomeFlow = false
   private focusCommitMessage = false
@@ -4568,6 +4572,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
             lane === 'network'
               ? this.repositorySyncScheduler.beginForegroundNetworkWork()
               : null
+          if (lane === 'network') {
+            this.preemptBackgroundNetworkTasks(repository.id)
+          }
           const fgStart = isPerfProfilingEnabled() ? performance.now() : -1
           const activeSnap =
             fgStart >= 0 ? this.syncActivityLog.getSnapshot().active : null
@@ -4797,6 +4804,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const { lane, laneConfig, forced, isSelected, lastFetchAt } = ctx
     const lookup = this.localRepositoryStateLookup
     const abort = new AbortController()
+    if (lane === 'network') {
+      this.activeBackgroundNetworkAborts.set(repository.id, abort)
+    }
     const taskId = this.syncActivityLog.beginTask(
       {
         repositoryId: repository.id,
@@ -4898,6 +4908,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
         untrackedFilesMode,
         allowOptionalLocks: false,
         timeoutMs: laneConfig.statusTimeoutSeconds * 1000,
+        signal: abort.signal,
+        isBackgroundTask: true,
       })
       statusMs = Math.round(performance.now() - statusStart)
       if (status === null) {
@@ -5050,6 +5062,23 @@ export class AppStore extends TypedBaseStore<IAppState> {
       const outcome = /ETIMEDOUT|timed out/i.test(message) ? 'timeout' : 'error'
       finishJob(outcome, message)
       throw err
+    } finally {
+      if (this.activeBackgroundNetworkAborts.get(repository.id) === abort) {
+        this.activeBackgroundNetworkAborts.delete(repository.id)
+      }
+    }
+  }
+
+  /**
+   * Immediately preempt any active background Network-lane sync jobs on other
+   * NAS/SMB repositories when the user switches to a Network-lane repository
+   * in the foreground, dedicating SMB bandwidth to the active repository.
+   */
+  private preemptBackgroundNetworkTasks(exceptRepositoryId: number): void {
+    for (const [repoId, abort] of this.activeBackgroundNetworkAborts) {
+      if (repoId !== exceptRepositoryId && !abort.signal.aborted) {
+        abort.abort()
+      }
     }
   }
 

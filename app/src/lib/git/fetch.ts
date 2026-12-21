@@ -122,9 +122,14 @@ export async function hasRemoteUpdates(
     }
 
     return false
-  } catch {
-    // Fail open: if ls-remote fails or times out, let caller decide or fall back
-    return true
+  } catch (err) {
+    if (signal?.aborted) {
+      return false
+    }
+    // If `ls-remote` failed (e.g. rc=128 auth/network error or timeout), do not
+    // immediately run a doomed full `git fetch`; propagate so the scheduler
+    // records the error and backs off cleanly.
+    throw err
   }
 }
 
