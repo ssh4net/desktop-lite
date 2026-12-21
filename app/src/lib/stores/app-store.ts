@@ -407,6 +407,13 @@ import {
   RepositorySyncScheduler,
 } from './helpers/repository-sync-scheduler'
 import { SyncActivityLog } from '../sync-activity-log'
+import {
+  buildExistingRepoPathSet,
+  IImportOfficialRepoCandidate,
+  IImportOfficialReposProgress,
+  IImportOfficialReposReport,
+  normalizeLocalRepoPath,
+} from '../desktop-import'
 import { RepositorySyncMetadataStore } from './helpers/repository-sync-metadata'
 import {
   ISyncSettings,
@@ -3292,7 +3299,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
       newSelectedRepository = r
     }
 
-    if (newSelectedRepository === null && this.repositories.length > 0) {
+    if (
+      newSelectedRepository === null &&
+      this.repositories.length > 0 &&
+      !this.repositorySyncScheduler.isPaused
+    ) {
       const lastSelectedID = getNumber(LastSelectedRepositoryIDKey, 0)
       if (lastSelectedID > 0) {
         newSelectedRepository =
@@ -3300,7 +3311,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
       }
 
       if (!newSelectedRepository) {
-        newSelectedRepository = this.repositories[0]
+        newSelectedRepository =
+          this.repositories.find(r => r instanceof Repository && !r.missing) ??
+          this.repositories[0]
       }
     }
 
@@ -5104,6 +5117,20 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   public _clearSyncActivityLog() {
     this.syncActivityLog.clearHistory()
+  }
+
+  public _pauseBackgroundUpdates() {
+    this.repositorySyncScheduler.pause()
+  }
+
+  public _resumeBackgroundUpdates() {
+    this.repositorySyncScheduler.resume()
+    if (!this.repositorySyncScheduler.isPaused) {
+      if (this.selectedRepository === null && this.repositories.length > 0) {
+        this.updateRepositorySelectionAfterRepositoriesChanged()
+        this.emitUpdate()
+      }
+    }
   }
 
   public async _reclassifyAllRepositories(): Promise<void> {
@@ -10665,6 +10692,169 @@ export class AppStore extends TypedBaseStore<IAppState> {
     }
 
     return addedRepositories
+  }
+
+  /**
+   * Bulk-import repositories discovered from an official GitHub Desktop
+   * profile while keeping background sync paused and avoiding per-repository
+   * fetches, clones, LFS probes, or account-picker storms.
+   */
+  public async _importOfficialDesktopRepositories(
+    candidates: ReadonlyArray<IImportOfficialRepoCandidate>,
+    onProgress?: (progress: IImportOfficialReposProgress) => void
+  ): Promise<IImportOfficialReposReport> {
+    this.repositorySyncScheduler.pause()
+    try {
+      const existing = await this.repositoriesStore.getAll()
+      const knownPaths = new Set(buildExistingRepoPathSet(existing))
+
+      const alreadyExists: string[] = []
+      const skippedBare: string[] = []
+      const skippedNotGit: string[] = []
+      const errors: Array<{ readonly path: string; readonly message: string }> =
+        []
+
+      interface IQueuedImportEntry {
+        readonly path: string
+        readonly gitDir?: string
+        readonly missing: boolean
+        readonly alias: string | null
+        readonly category: 'regular' | 'unsafe' | 'missing'
+        readonly unsafePath?: string
+      }
+
+      const queued: IQueuedImportEntry[] = []
+      const total = candidates.length
+      let completed = 0
+      let nextIndex = 0
+      const concurrency = 6
+
+      const worker = async () => {
+        for (;;) {
+          const idx = nextIndex
+          if (idx >= total) {
+            return
+          }
+          nextIndex++
+          const candidate = candidates[idx]
+          const candidateNorm = normalizeLocalRepoPath(candidate.path)
+
+          if (knownPaths.has(candidateNorm)) {
+            alreadyExists.push(candidate.path)
+            completed++
+            onProgress?.({ completed, total, currentPath: candidate.path })
+            continue
+          }
+
+          if (!candidate.existsOnDisk) {
+            // Import deleted/unmounted repos as-is without fetching or cloning.
+            knownPaths.add(candidateNorm)
+            queued.push({
+              path: candidate.path,
+              missing: true,
+              alias: candidate.alias,
+              category: 'missing',
+            })
+            completed++
+            onProgress?.({ completed, total, currentPath: candidate.path })
+            continue
+          }
+
+          try {
+            const rt = await getRepositoryType(candidate.path)
+            if (rt.kind === 'regular') {
+              const validatedNorm = normalizeLocalRepoPath(
+                rt.topLevelWorkingDirectory
+              )
+              if (knownPaths.has(validatedNorm)) {
+                alreadyExists.push(candidate.path)
+              } else {
+                knownPaths.add(validatedNorm)
+                knownPaths.add(candidateNorm)
+                queued.push({
+                  path: rt.topLevelWorkingDirectory,
+                  gitDir: rt.gitDir,
+                  missing: false,
+                  alias: candidate.alias,
+                  category: 'regular',
+                })
+              }
+            } else if (rt.kind === 'unsafe') {
+              knownPaths.add(candidateNorm)
+              queued.push({
+                path: candidate.path,
+                missing: true,
+                alias: candidate.alias,
+                category: 'unsafe',
+                unsafePath: rt.path,
+              })
+            } else if (rt.kind === 'bare') {
+              skippedBare.push(candidate.path)
+            } else {
+              skippedNotGit.push(candidate.path)
+            }
+          } catch (err) {
+            errors.push({
+              path: candidate.path,
+              message: err instanceof Error ? err.message : String(err),
+            })
+          }
+
+          completed++
+          onProgress?.({ completed, total, currentPath: candidate.path })
+        }
+      }
+
+      const workers: Array<Promise<void>> = []
+      const workerCount = Math.min(concurrency, Math.max(1, total))
+      for (let i = 0; i < workerCount; i++) {
+        workers.push(worker())
+      }
+      await Promise.all(workers)
+
+      const addedRepos = await this.repositoriesStore.addRepositoriesBatch(
+        queued.map(q => ({
+          path: q.path,
+          gitDir: q.gitDir,
+          missing: q.missing,
+          alias: q.alias,
+        }))
+      )
+
+      const imported: Repository[] = []
+      const importedUnsafe: Array<{
+        readonly repository: Repository
+        readonly unsafePath: string
+      }> = []
+      const importedMissing: Repository[] = []
+
+      for (let i = 0; i < queued.length && i < addedRepos.length; i++) {
+        const entry = queued[i]
+        const repo = addedRepos[i]
+        if (entry.category === 'regular') {
+          imported.push(repo)
+        } else if (entry.category === 'unsafe') {
+          importedUnsafe.push({
+            repository: repo,
+            unsafePath: entry.unsafePath ?? entry.path,
+          })
+        } else {
+          importedMissing.push(repo)
+        }
+      }
+
+      return {
+        imported,
+        importedUnsafe,
+        importedMissing,
+        alreadyExists,
+        skippedBare,
+        skippedNotGit,
+        errors,
+      }
+    } finally {
+      this.repositorySyncScheduler.resume()
+    }
   }
 
   public async _relocateRepository(repository: Repository): Promise<void> {

@@ -56,6 +56,7 @@ const StartupGraceDelayMs = 4_000
  */
 export class RepositorySyncScheduler {
   private running = false
+  private pauseCount = 0
   private startedAt = Date.now()
   private appFocused = true
   private tickTimerId: number | null = null
@@ -108,6 +109,23 @@ export class RepositorySyncScheduler {
       this.tickTimerId = null
     }
     this.forcedRepoIds.clear()
+  }
+
+  public pause(): void {
+    this.pauseCount++
+    log.debug(`[RepositorySyncScheduler] Paused (depth=${this.pauseCount})`)
+  }
+
+  public resume(): void {
+    this.pauseCount = Math.max(0, this.pauseCount - 1)
+    log.debug(`[RepositorySyncScheduler] Resumed (depth=${this.pauseCount})`)
+    if (this.running && this.pauseCount === 0) {
+      void this.pump()
+    }
+  }
+
+  public get isPaused(): boolean {
+    return this.pauseCount > 0
   }
 
   public setAppFocused(focused: boolean): void {
@@ -268,7 +286,7 @@ export class RepositorySyncScheduler {
   }
 
   private async pump(): Promise<void> {
-    if (!this.running) {
+    if (!this.running || this.pauseCount > 0) {
       return
     }
 
@@ -288,7 +306,7 @@ export class RepositorySyncScheduler {
 
     // Ensure OS mount detection is populated for any newly added repos
     await classifyPathsWithOS(repos.map(r => r.path))
-    if (!this.running) {
+    if (!this.running || this.pauseCount > 0) {
       return
     }
 
@@ -297,6 +315,9 @@ export class RepositorySyncScheduler {
     const networkCandidates: Array<{ repo: Repository; overdueMs: number }> = []
 
     for (const repo of repos) {
+      if (repo.missing) {
+        continue
+      }
       if (this.activeLocal.has(repo.id) || this.activeNetwork.has(repo.id)) {
         continue
       }

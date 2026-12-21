@@ -1,5 +1,6 @@
 import * as Path from 'path'
 import { tauriInvoke } from '../tauri-shims/tauri-core'
+import type { Repository } from '../models/repository'
 
 export interface IDiscoveredOfficialRepo {
   readonly path: string
@@ -13,6 +14,34 @@ export interface IOfficialDesktopScanResult {
   readonly foundProfile: boolean
   readonly repositories: ReadonlyArray<IDiscoveredOfficialRepo>
   readonly warnings: ReadonlyArray<string>
+}
+
+export interface IImportOfficialRepoCandidate {
+  readonly path: string
+  readonly alias: string | null
+  readonly existsOnDisk: boolean
+}
+
+export interface IImportOfficialReposProgress {
+  readonly completed: number
+  readonly total: number
+  readonly currentPath: string
+}
+
+export interface IImportOfficialReposReport {
+  readonly imported: ReadonlyArray<Repository>
+  readonly importedUnsafe: ReadonlyArray<{
+    readonly repository: Repository
+    readonly unsafePath: string
+  }>
+  readonly importedMissing: ReadonlyArray<Repository>
+  readonly alreadyExists: ReadonlyArray<string>
+  readonly skippedBare: ReadonlyArray<string>
+  readonly skippedNotGit: ReadonlyArray<string>
+  readonly errors: ReadonlyArray<{
+    readonly path: string
+    readonly message: string
+  }>
 }
 
 export function scanOfficialDesktopRepositories(

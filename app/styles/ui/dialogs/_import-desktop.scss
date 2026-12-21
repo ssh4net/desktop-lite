@@ -67,9 +67,8 @@
       border-bottom: none;
     }
 
-    &.import-desktop-row-already-added,
-    &.import-desktop-row-missing {
-      opacity: 0.68;
+    &.import-desktop-row-already-added {
+      opacity: 0.62;
     }
   }
 
@@ -145,6 +144,103 @@
     margin-top: var(--spacing-half);
     font-size: var(--font-size-xs);
     color: var(--text-secondary-color);
+  }
+
+  .import-desktop-progress-panel {
+    padding: var(--spacing);
+    border: var(--base-border);
+    border-radius: var(--border-radius);
+    background-color: var(--box-alt-background-color);
+  }
+
+  .import-desktop-progress-header {
+    display: flex;
+    justify-content: space-between;
+    font-weight: var(--font-weight-semibold);
+    margin-bottom: var(--spacing-half);
+  }
+
+  .import-desktop-progress-bar {
+    width: 100%;
+    height: 10px;
+    margin-bottom: var(--spacing-half);
+  }
+
+  .import-desktop-progress-note {
+    margin: var(--spacing-half) 0 0;
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary-color);
+  }
+
+  .import-desktop-report-stats {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: var(--spacing-half);
+    margin-bottom: var(--spacing);
+  }
+
+  .import-desktop-stat {
+    padding: var(--spacing-half);
+    border: var(--base-border);
+    border-radius: var(--border-radius);
+    background-color: var(--box-alt-background-color);
+    text-align: center;
+  }
+
+  .import-desktop-stat-num {
+    display: block;
+    font-size: 18px;
+    font-weight: var(--font-weight-semibold);
+  }
+
+  .import-desktop-stat-label {
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary-color);
+  }
+
+  .import-desktop-report-section {
+    margin-top: var(--spacing);
+  }
+
+  .import-desktop-report-section-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing-half);
+    margin-bottom: var(--spacing-third);
+  }
+
+  .import-desktop-section-note {
+    margin: 0 0 var(--spacing-half);
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary-color);
+  }
+
+  .import-desktop-report-list {
+    max-height: 160px;
+    overflow-y: auto;
+    border: var(--base-border);
+    border-radius: var(--border-radius);
+    background-color: var(--box-background-color);
+  }
+
+  .import-desktop-report-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing-half);
+    padding: var(--spacing-half) var(--spacing);
+    border-bottom: var(--base-border);
+
+    &:last-child {
+      border-bottom: none;
+    }
+  }
+
+  .import-desktop-skip-reason {
+    font-size: var(--font-size-xs);
+    color: var(--text-secondary-color);
+    margin-top: 2px;
   }
 }
 

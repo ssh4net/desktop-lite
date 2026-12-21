@@ -468,6 +468,56 @@ export class RepositoriesStore extends TypedBaseStore<
     return repository
   }
 
+  /**
+   * Insert multiple repositories in a single IndexedDB transaction and emit
+   * a single store update when done (used for fast bulk imports).
+   */
+  public async addRepositoriesBatch(
+    entries: ReadonlyArray<{
+      readonly path: string
+      readonly gitDir?: string
+      readonly missing?: boolean
+      readonly alias?: string | null
+    }>
+  ): Promise<ReadonlyArray<Repository>> {
+    if (entries.length === 0) {
+      return []
+    }
+
+    const added = await this.db.transaction(
+      'rw',
+      this.db.repositories,
+      this.db.gitHubRepositories,
+      this.db.owners,
+      async () => {
+        const results: Repository[] = []
+        for (const entry of entries) {
+          const existing = await this.db.repositories.get({ path: entry.path })
+          if (existing !== undefined) {
+            results.push(await this.toRepository(existing))
+            continue
+          }
+
+          const dbRepo: IDatabaseRepository = {
+            path: entry.path,
+            gitHubRepositoryID: null,
+            missing: entry.missing ?? false,
+            lastStashCheckDate: null,
+            alias: entry.alias ?? null,
+            login: null,
+            gitDir: entry.gitDir,
+          }
+          const id = await this.db.repositories.add(dbRepo)
+          results.push(await this.toRepository({ id, ...dbRepo }))
+        }
+        return results
+      }
+    )
+
+    this.emitUpdatedRepositories()
+    return added
+  }
+
   /** Remove the given repository. */
   public async removeRepository(repository: Repository): Promise<void> {
     await this.db.repositories.delete(repository.id)

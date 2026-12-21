@@ -3,6 +3,11 @@ import {
   ISyncSettings,
   RepositoryStorageOverride,
 } from '../../models/sync-settings'
+import {
+  IImportOfficialRepoCandidate,
+  IImportOfficialReposProgress,
+  IImportOfficialReposReport,
+} from '../../lib/desktop-import'
 
 import {
   IAPIOrganization,
@@ -3204,6 +3209,24 @@ export class Dispatcher {
 
   public toggleFavoriteRepository(repository: Repository) {
     this.appStore._toggleFavoriteRepository(repository)
+  }
+
+  public pauseBackgroundUpdates() {
+    this.appStore._pauseBackgroundUpdates()
+  }
+
+  public resumeBackgroundUpdates() {
+    this.appStore._resumeBackgroundUpdates()
+  }
+
+  public importOfficialDesktopRepositories(
+    candidates: ReadonlyArray<IImportOfficialRepoCandidate>,
+    onProgress?: (progress: IImportOfficialReposProgress) => void
+  ): Promise<IImportOfficialReposReport> {
+    return this.appStore._importOfficialDesktopRepositories(
+      candidates,
+      onProgress
+    )
   }
 
   public setCommitSpellcheckEnabled(commitSpellcheckEnabled: boolean) {
