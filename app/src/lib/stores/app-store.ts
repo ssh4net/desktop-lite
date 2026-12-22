@@ -280,6 +280,7 @@ import {
   getFilesDiffText,
   git,
 } from '../git'
+import { setGitAuthAccountsProvider } from '../git/authentication'
 import {
   installGlobalLFSFilters,
   installLFSHooks,
@@ -992,6 +993,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.initializeWindowState()
     this.initializeZoomFactor()
     this.wireupIpcEventHandlers()
+    setGitAuthAccountsProvider(() => this.accounts)
     this.wireupStoreEventHandlers()
     getAppMenu()
     this.tutorialAssessor = new OnboardingTutorialAssessor(
@@ -1678,7 +1680,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
       aheadBehind: gitStore.aheadBehind,
       tagsToPush: gitStore.tagsToPush,
       remote: gitStore.currentRemote,
-      lastFetched: gitStore.lastFetched,
+      lastFetched: this.getEffectiveLastFetched(
+        repository,
+        gitStore.lastFetched
+      ),
     }))
 
     // _selectWorkingDirectoryFiles and _selectStashedFile will
@@ -4564,6 +4569,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
       try {
         do {
           entry.pending = false
+          // Ensure OS mount classification is populated for this repository
+          // before deciding whether to yield/preempt background NAS tasks.
+          await classifyPathsWithOS([repository.path])
           const { lane } = resolveRepositoryStorageLane(
             repository.path,
             this.syncSettings
@@ -4990,6 +4998,12 @@ export class AppStore extends TypedBaseStore<IAppState> {
           repository.path,
           status.branchAheadBehind || null
         )
+        this.repositoryStateCache.update(repository, () => ({
+          lastFetched: this.getEffectiveLastFetched(
+            repository,
+            gitStore.lastFetched
+          ),
+        }))
         this.updateSidebarIndicator(repository, status)
         this.emitUpdate()
         finishJob('skipped', 'No new pushes since last fetch')
@@ -5037,6 +5051,13 @@ export class AppStore extends TypedBaseStore<IAppState> {
         lastSyncError: record.lastError,
         storageLane: lane,
       })
+      this.repositoryStateCache.update(repository, () => ({
+        aheadBehind,
+        lastFetched: this.getEffectiveLastFetched(
+          repository,
+          gitStore.lastFetched
+        ),
+      }))
       this.emitUpdate()
 
       if (isSelected) {
@@ -5082,6 +5103,23 @@ export class AppStore extends TypedBaseStore<IAppState> {
     }
   }
 
+  private getEffectiveLastFetched(
+    repository: Repository,
+    gitStoreLastFetched: Date | null
+  ): Date | null {
+    const metaTs = this.repositorySyncMetadata.get(repository.path).lastFetchAt
+    if (metaTs === null) {
+      return gitStoreLastFetched
+    }
+    if (
+      gitStoreLastFetched === null ||
+      metaTs > gitStoreLastFetched.getTime()
+    ) {
+      return new Date(metaTs)
+    }
+    return gitStoreLastFetched
+  }
+
   private fetchRepositoryForBackgroundUpdate(
     repo: Repository,
     timeoutMs: number,
@@ -5094,12 +5132,18 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
       const fetchPromise = this.withPushPullFetch(
         repo,
-        () =>
-          gitStore.fetch(
+        async () => {
+          await gitStore.fetch(
             isBackgroundTask,
             progress => this.updatePushPullFetchProgress(repo, progress),
-            { timeoutMs, useLsRemotePreCheck, signal: abort.signal }
-          ),
+            {
+              timeoutMs,
+              useLsRemotePreCheck,
+              signal: abort.signal,
+              propagateErrors: true,
+            }
+          )
+        },
         true
       )
 
@@ -7794,20 +7838,21 @@ export class AppStore extends TypedBaseStore<IAppState> {
           })
         }
 
-        if (remotes === undefined) {
-          await gitStore.fetch(isBackgroundTask, progressCallback)
-        } else {
-          await gitStore.fetchRemotes(
-            remotes,
-            isBackgroundTask,
-            progressCallback
+        const fetchSucceeded =
+          remotes === undefined
+            ? await gitStore.fetch(isBackgroundTask, progressCallback)
+            : await gitStore.fetchRemotes(
+                remotes,
+                isBackgroundTask,
+                progressCallback
+              )
+
+        if (fetchSucceeded) {
+          this.repositorySyncMetadata.recordFetchSuccess(
+            repository.path,
+            gitStore.aheadBehind
           )
         }
-
-        this.repositorySyncMetadata.recordFetchSuccess(
-          repository.path,
-          gitStore.aheadBehind
-        )
 
         const refreshTitle = __DARWIN__
           ? 'Refreshing Repository'

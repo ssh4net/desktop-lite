@@ -272,15 +272,43 @@ struct ProcExitEvent {
 }
 
 struct ActiveProcess {
+    id: u64,
+    app: AppHandle,
     stdin: Mutex<Option<ChildStdin>>,
     child: Mutex<Child>,
     job: Option<process_tree::ProcessJob>,
+    exit_emitted: Arc<AtomicBool>,
+    done_signal: Arc<(Mutex<bool>, Condvar)>,
 }
 
 impl ActiveProcess {
     fn kill_tree(&self) {
         if let Ok(mut child) = self.child.lock() {
             process_tree::kill_tree(&mut child, self.job.as_ref());
+        }
+    }
+
+    fn emit_exit_once(&self, mgr: &ProcessManager, event: ProcExitEvent) {
+        if self
+            .exit_emitted
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            if let Ok(mut map) = mgr.active.lock() {
+                map.remove(&self.id);
+            }
+            let _ = self.app.emit("proc-exit", event);
+        }
+    }
+
+    fn wait_done_for(&self, duration: Duration) -> bool {
+        let (lock, cvar) = &*self.done_signal;
+        let Ok(guard) = lock.lock() else {
+            return true;
+        };
+        match cvar.wait_timeout_while(guard, duration, |done| !*done) {
+            Ok((done, _)) => *done,
+            Err(_) => true,
         }
     }
 }
@@ -670,10 +698,17 @@ pub fn proc_spawn(
         }
     }
 
+    let exit_emitted = Arc::new(AtomicBool::new(false));
+    let done_signal = Arc::new((Mutex::new(false), Condvar::new()));
+
     let handle = Arc::new(ActiveProcess {
+        id,
+        app: app.clone(),
         stdin: Mutex::new(stdin),
         child: Mutex::new(child),
         job,
+        exit_emitted: Arc::clone(&exit_emitted),
+        done_signal: Arc::clone(&done_signal),
     });
 
     if let Ok(mut map) = manager.active.lock() {
@@ -681,6 +716,7 @@ pub fn proc_spawn(
     }
 
     let stdout_app = app.clone();
+    let stdout_exited = Arc::clone(&exit_emitted);
     let stdout_join = thread::spawn(move || {
         if let Some(mut pipe) = stdout {
             let mut buf = [0u8; 32 * 1024];
@@ -688,6 +724,9 @@ pub fn proc_spawn(
                 match pipe.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
+                        if stdout_exited.load(Ordering::Relaxed) {
+                            break;
+                        }
                         let _ = stdout_app.emit(
                             "proc-chunk",
                             ProcChunkEvent {
@@ -703,6 +742,7 @@ pub fn proc_spawn(
     });
 
     let stderr_app = app.clone();
+    let stderr_exited = Arc::clone(&exit_emitted);
     let stderr_join = thread::spawn(move || {
         if let Some(mut pipe) = stderr {
             let mut buf = [0u8; 32 * 1024];
@@ -710,6 +750,9 @@ pub fn proc_spawn(
                 match pipe.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
+                        if stderr_exited.load(Ordering::Relaxed) {
+                            break;
+                        }
                         let _ = stderr_app.emit(
                             "proc-chunk",
                             ProcChunkEvent {
@@ -726,23 +769,32 @@ pub fn proc_spawn(
 
     let timeout_ms = req.timeout_ms.filter(|&ms| ms > 0);
     let timed_out = Arc::new(AtomicBool::new(false));
-    let done_signal = Arc::new((Mutex::new(false), Condvar::new()));
 
     if let Some(ms) = timeout_ms {
         let wd_handle = Arc::clone(&handle);
+        let wd_mgr = Arc::clone(&manager);
         let wd_timed_out = Arc::clone(&timed_out);
-        let wd_done = Arc::clone(&done_signal);
+        let wd_program = program.clone();
         thread::spawn(move || {
-            let (lock, cvar) = &*wd_done;
-            let guard = match lock.lock() {
-                Ok(g) => g,
-                Err(_) => return,
-            };
-            let wait_res = cvar.wait_timeout_while(guard, Duration::from_millis(ms), |done| !*done);
-            if let Ok((done, _)) = wait_res {
-                if !*done {
-                    wd_timed_out.store(true, Ordering::SeqCst);
-                    wd_handle.kill_tree();
+            if !wd_handle.wait_done_for(Duration::from_millis(ms)) {
+                wd_timed_out.store(true, Ordering::SeqCst);
+                wd_handle.kill_tree();
+                // Give the normal waiter thread a brief grace window to drain
+                // pipes after process termination. If an orphaned grandchild
+                // still holds a stdout/stderr handle open, emit ETIMEDOUT
+                // immediately so JS promises and scheduler slots can never wedge.
+                if !wd_handle.wait_done_for(Duration::from_millis(250)) {
+                    wd_handle.emit_exit_once(
+                        &wd_mgr,
+                        ProcExitEvent {
+                            id,
+                            exit_code: None,
+                            error_code: Some("ETIMEDOUT".to_string()),
+                            error_message: Some(format!(
+                                "Process '{wd_program}' timed out after {ms}ms"
+                            )),
+                        },
+                    );
                 }
             }
         });
@@ -751,7 +803,6 @@ pub fn proc_spawn(
     let mgr = Arc::clone(&manager);
     let wait_handle = Arc::clone(&handle);
     let wait_timed_out = Arc::clone(&timed_out);
-    let wait_done = Arc::clone(&done_signal);
     let program_for_err = program.clone();
     thread::spawn(move || {
         let _ = stdout_join.join();
@@ -764,15 +815,11 @@ pub fn proc_spawn(
             .and_then(|mut c| c.wait());
 
         {
-            let (lock, cvar) = &*wait_done;
+            let (lock, cvar) = &*wait_handle.done_signal;
             if let Ok(mut done) = lock.lock() {
                 *done = true;
                 cvar.notify_all();
             }
-        }
-
-        if let Ok(mut map) = mgr.active.lock() {
-            map.remove(&id);
         }
 
         let event = if wait_timed_out.load(Ordering::SeqCst) {
@@ -802,7 +849,7 @@ pub fn proc_spawn(
                 },
             }
         };
-        let _ = app.emit("proc-exit", event);
+        wait_handle.emit_exit_once(&mgr, event);
     });
 
     Ok(id)
@@ -858,6 +905,22 @@ pub fn proc_kill(manager: State<'_, Arc<ProcessManager>>, id: u64) -> Result<(),
 
     if let Some(handle) = handle {
         handle.kill_tree();
+        // Guarantee a `proc-exit` event even if an orphaned grandchild still
+        // holds stdout/stderr pipe handles open after termination.
+        let mgr = Arc::clone(&manager);
+        thread::spawn(move || {
+            if !handle.wait_done_for(Duration::from_millis(500)) {
+                handle.emit_exit_once(
+                    &mgr,
+                    ProcExitEvent {
+                        id,
+                        exit_code: Some(1),
+                        error_code: None,
+                        error_message: None,
+                    },
+                );
+            }
+        });
     }
     Ok(())
 }

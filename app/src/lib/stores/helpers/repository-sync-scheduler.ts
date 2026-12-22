@@ -391,8 +391,26 @@ export class RepositorySyncScheduler {
       lastFetchAt: record.lastFetchAt,
     }
 
+    // Hard safety-net deadline so no stalled inner operation can ever wedge a
+    // lane concurrency slot permanently.
+    const hardTimeoutMs =
+      (laneConfig.statusTimeoutSeconds + laneConfig.fetchTimeoutSeconds + 60) *
+      1000
+    let watchdogTimerId: number | null = null
+    const watchdogPromise = new Promise<never>((_, reject) => {
+      watchdogTimerId = window.setTimeout(() => {
+        reject(
+          new Error(
+            `Sync watchdog timed out after ${Math.round(
+              hardTimeoutMs / 1000
+            )}s`
+          )
+        )
+      }, hardTimeoutMs)
+    })
+
     // Strict per-repository error containment: one failure can NEVER kill the scheduler.
-    this.syncRepository(ctx)
+    Promise.race([this.syncRepository(ctx), watchdogPromise])
       .catch(err => {
         const message =
           err instanceof Error
@@ -407,6 +425,10 @@ export class RepositorySyncScheduler {
         this.onSyncFailure?.()
       })
       .finally(() => {
+        if (watchdogTimerId !== null) {
+          window.clearTimeout(watchdogTimerId)
+          watchdogTimerId = null
+        }
         activeSet.delete(repository.id)
         if (this.running) {
           // Immediately pump next due repository in this lane

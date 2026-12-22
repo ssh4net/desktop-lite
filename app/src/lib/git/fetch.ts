@@ -50,7 +50,7 @@ export async function hasRemoteUpdates(
         'lsRemoteHeads',
         {
           successExitCodes: new Set([0]),
-          env: await envForRemoteOperation(remote.url),
+          env: await envForRemoteOperation(remote.url, repository.login),
           isBackgroundTask: true,
           timeoutMs,
           signal,
@@ -160,7 +160,7 @@ export async function fetch(
 ): Promise<void> {
   let opts: IGitStringExecutionOptions = {
     successExitCodes: new Set([0]),
-    env: await envForRemoteOperation(remote.url),
+    env: await envForRemoteOperation(remote.url, repository.login),
     isBackgroundTask,
     timeoutMs,
     signal,
@@ -219,7 +219,7 @@ export async function fetchRefspec(
     'fetchRefspec',
     {
       successExitCodes: new Set([0, 128]),
-      env: await envForRemoteOperation(remote.url),
+      env: await envForRemoteOperation(remote.url, repository.login),
     }
   )
 }

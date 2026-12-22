@@ -65,7 +65,7 @@ export async function push(
     args.push('--no-verify')
   }
 
-  const remoteEnv = await envForRemoteOperation(remote.url)
+  const remoteEnv = await envForRemoteOperation(remote.url, repository.login)
   let opts: IGitStringExecutionOptions = {
     env: remoteEnv,
     interceptHooks: ['pre-push'],

@@ -1,4 +1,7 @@
-import { envForAuthentication } from './authentication'
+import {
+  envForAuthentication,
+  envForGitHubHTTPSAuth,
+} from './authentication'
 import { resolveGitProxy } from '../resolve-git-proxy'
 import { getHTMLURL } from '../api'
 import {
@@ -73,9 +76,13 @@ export function getFallbackUrlForProxyResolve(
  *                  pointing to another host entirely. Used to resolve which
  *                  proxy (if any) should be used for the operation.
  */
-export async function envForRemoteOperation(remoteUrl: string) {
+export async function envForRemoteOperation(
+  remoteUrl: string,
+  preferredLogin?: string | null
+) {
   return {
     ...envForAuthentication(),
+    ...envForGitHubHTTPSAuth(remoteUrl, preferredLogin),
     ...(await envForProxy(remoteUrl)),
   }
 }

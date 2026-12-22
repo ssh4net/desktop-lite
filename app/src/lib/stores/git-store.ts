@@ -1087,8 +1087,9 @@ export class GitStore extends BaseStore {
       readonly timeoutMs?: number
       readonly useLsRemotePreCheck?: boolean
       readonly signal?: AbortSignal
+      readonly propagateErrors?: boolean
     }
-  ): Promise<void> {
+  ): Promise<boolean> {
     // Use a map as a simple way of getting a unique set of remotes.
     // Note that maps iterate in insertion order so the order in which
     // we insert these will affect the order in which we fetch them
@@ -1109,13 +1110,18 @@ export class GitStore extends BaseStore {
       remotes.set(this.upstreamRemote.name, this.upstreamRemote)
     }
 
+    let fetchSucceeded = true
     if (remotes.size > 0) {
-      await this.fetchRemotes(
+      fetchSucceeded = await this.fetchRemotes(
         [...remotes.values()],
         backgroundTask,
         progressCallback,
         options
       )
+    }
+
+    if (options?.signal?.aborted) {
+      return false
     }
 
     // check the upstream ref against the current branch to see if there are
@@ -1139,6 +1145,7 @@ export class GitStore extends BaseStore {
     }
 
     this.emitUpdate()
+    return fetchSucceeded
   }
 
   /**
@@ -1158,19 +1165,21 @@ export class GitStore extends BaseStore {
       readonly timeoutMs?: number
       readonly useLsRemotePreCheck?: boolean
       readonly signal?: AbortSignal
+      readonly propagateErrors?: boolean
     }
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (!remotes.length) {
-      return
+      return true
     }
 
     const weight = 1 / remotes.length
+    let allSucceeded = true
 
     for (let i = 0; i < remotes.length; i++) {
       const remote = remotes[i]
       const startProgressValue = i * weight
 
-      await this.fetchRemote(
+      const ok = await this.fetchRemote(
         remote,
         backgroundTask,
         progress => {
@@ -1183,7 +1192,12 @@ export class GitStore extends BaseStore {
         },
         options
       )
+      if (!ok) {
+        allSucceeded = false
+      }
     }
+
+    return allSucceeded
   }
 
   /**
@@ -1203,12 +1217,13 @@ export class GitStore extends BaseStore {
       readonly timeoutMs?: number
       readonly useLsRemotePreCheck?: boolean
       readonly signal?: AbortSignal
+      readonly propagateErrors?: boolean
     }
-  ): Promise<void> {
+  ): Promise<boolean> {
     const repo = this.repository
 
     if (options?.signal?.aborted) {
-      return
+      return false
     }
 
     if (backgroundTask && options?.useLsRemotePreCheck) {
@@ -1218,11 +1233,14 @@ export class GitStore extends BaseStore {
         options.timeoutMs,
         options.signal
       )
-      if (options.signal?.aborted || !changed) {
+      if (options.signal?.aborted) {
+        return false
+      }
+      if (!changed) {
         log.debug(
           `[GitStore] Skipping background fetch for '${repo.name}' (${remote.name}): remote refs unchanged`
         )
-        return
+        return true
       }
     }
 
@@ -1230,20 +1248,32 @@ export class GitStore extends BaseStore {
       type: RetryActionType.Fetch,
       repository: repo,
     }
-    const fetchSucceeded = await this.performFailableOperation(
-      async () => {
-        await fetchRepo(
-          repo,
-          remote,
-          progressCallback,
-          backgroundTask,
-          options?.timeoutMs,
-          options?.signal
+    const fetchSucceeded = options?.propagateErrors
+      ? await withRepositoryGitOperation(repo.path, 'mutation', async () => {
+          await fetchRepo(
+            repo,
+            remote,
+            progressCallback,
+            backgroundTask,
+            options?.timeoutMs,
+            options?.signal
+          )
+          return true
+        })
+      : await this.performFailableOperation(
+          async () => {
+            await fetchRepo(
+              repo,
+              remote,
+              progressCallback,
+              backgroundTask,
+              options?.timeoutMs,
+              options?.signal
+            )
+            return true
+          },
+          { backgroundTask, retryAction }
         )
-        return true
-      },
-      { backgroundTask, retryAction }
-    )
 
     // If the pull failed we shouldn't try to update the remote HEAD
     // because there's a decent chance that it failed either because we
@@ -1254,10 +1284,17 @@ export class GitStore extends BaseStore {
       // Updating the local HEAD symref isn't critical so we don't want
       // to show an error message to the user and have them retry the
       // entire pull operation if it fails.
-      await updateRemoteHEAD(repo, remote, backgroundTask).catch(e =>
-        log.error('Failed updating remote HEAD', e)
-      )
+      await updateRemoteHEAD(
+        repo,
+        remote,
+        backgroundTask,
+        options?.timeoutMs,
+        options?.signal
+      ).catch(e => log.error('Failed updating remote HEAD', e))
+      return true
     }
+
+    return false
   }
 
   /**

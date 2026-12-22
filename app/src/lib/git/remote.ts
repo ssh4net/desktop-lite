@@ -60,10 +60,11 @@ export async function getRemotes(
     }
   }
 
-  // Config queries also work outside repositories, where they can still return
-  // global remotes. Preserve the empty result for non-repository directories.
+  // Single-spawn fast path: `git remote -v` validates the repository, reads
+  // local/included/global remotes, and applies `insteadOf` URL rewrites in one
+  // process instead of three (huge win on high-latency SMB/NAS mounts).
   const result = await git(
-    ['rev-parse', '--git-dir'],
+    ['-c', 'transfer.credentialsInUrl=allow', 'remote', '-v'],
     repository.path,
     'getRemotes',
     { ...options, expectedErrors: new Set([GitError.NotAGitRepository]) }
@@ -73,63 +74,30 @@ export async function getRemotes(
     return []
   }
 
-  // Unlike `remote -v`, this format keeps tabs and line separators in URLs
-  // separate from remote names. Don't restrict the query to --local: included
-  // and globally configured remotes should remain visible.
-  const config = await git(
-    ['config', '--null', '--get-regexp', '^remote\\..+\\.url$'],
-    repository.path,
-    'getRemotes',
-    {
-      ...options,
-      // Git returns 1 when no URL keys match, including in a new repository.
-      successExitCodes: new Set([0, 1]),
+  const byName = new Map<string, string>()
+  for (const rawLine of result.stdout.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    if (!line.endsWith(' (fetch)')) {
+      continue
     }
-  )
-
-  const names = new Set<string>()
-  // Output is key<LF>value<NUL>. The trailing NUL creates an empty split element.
-  // Only the first LF separates the key and value; later LFs belong to the URL.
-  for (const entry of config.stdout.split('\0').slice(0, -1)) {
-    const separator = entry.indexOf('\n')
-    // A valueless setting has no LF, unlike an explicitly empty URL value.
-    if (separator === -1) {
-      throw new Error('Remote URL configuration is missing a value')
+    const tab = line.indexOf('\t')
+    if (tab <= 0) {
+      continue
     }
-
-    const name = entry.slice('remote.'.length, separator - '.url'.length)
-    if (entry.slice(separator + 1).length === 0) {
-      // An empty URL entry clears any URLs previously configured for this remote.
-      names.delete(name)
-    } else {
-      names.add(name)
+    const name = line.slice(0, tab)
+    if (byName.has(name)) {
+      // Preserve the first fetch URL for each remote.
+      continue
+    }
+    const url = line.slice(tab + 1, -' (fetch)'.length)
+    if (url.length > 0) {
+      byName.set(name, url)
     }
   }
 
-  const remotes: IRemote[] = []
-  for (const name of [...names].sort()) {
-    // Let Git select the first fetch URL and apply insteadOf rewrites rather
-    // than returning raw config values or implementing those rules ourselves.
-    // Unlike remote get-url, this also resolves globally configured remotes.
-    // --get-url does not contact the remote.
-    // Match `remote -v` enumeration even when a URL contains credentials.
-    // Override the transfer policy only for this offline lookup, not transfers.
-    const { stdout } = await git(
-      [
-        '-c',
-        'transfer.credentialsInUrl=allow',
-        'ls-remote',
-        '--get-url',
-        '--',
-        name,
-      ],
-      repository.path,
-      'getRemotes',
-      options
-    )
-    // Remove only Git's final LF; trimEnd() would also remove URL whitespace.
-    remotes.push({ name, url: stdout.slice(0, -1) })
-  }
+  const remotes: IRemote[] = [...byName.keys()]
+    .sort()
+    .map(name => ({ name, url: byName.get(name)! }))
 
   if (mtimeKey !== null) {
     remotesCache.set(repository.path, { mtimeKey, remotes })
@@ -221,12 +189,16 @@ export async function getRemoteURL(
 export async function updateRemoteHEAD(
   repository: Repository,
   remote: IRemote,
-  isBackgroundTask: boolean
+  isBackgroundTask: boolean,
+  timeoutMs?: number,
+  signal?: AbortSignal
 ): Promise<void> {
   const options = {
     successExitCodes: new Set([0, 1, 128]),
-    env: await envForRemoteOperation(remote.url),
+    env: await envForRemoteOperation(remote.url, repository.login),
     isBackgroundTask,
+    timeoutMs,
+    signal,
   }
 
   await git(

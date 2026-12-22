@@ -114,6 +114,9 @@ export function getAbsoluteUrl(endpoint: string, path: string): string {
  * then will update the cache with the downloaded resource.
  * @param signal        - Optional cancellation signal for the request.
  */
+/** Default timeout (ms) for HTTP API calls so hung connections never wedge callers. */
+const DefaultHttpTimeoutMs = 30_000
+
 export function request(
   endpoint: string,
   token: string | null,
@@ -141,18 +144,34 @@ export function request(
     ...customHeaders,
   }
 
+  const controller = new AbortController()
+  const onExternalAbort = () => controller.abort()
+  if (signal) {
+    if (signal.aborted) {
+      controller.abort()
+    } else {
+      signal.addEventListener('abort', onExternalAbort, { once: true })
+    }
+  }
+  const timerId = setTimeout(() => controller.abort(), DefaultHttpTimeoutMs)
+
   const options: RequestInit = {
     headers,
     method,
     body: JSON.stringify(jsonBody),
-    signal,
+    signal: controller.signal,
   }
 
   if (reloadCache) {
     options.cache = 'reload' as RequestCache
   }
 
-  return fetch(url, options)
+  return fetch(url, options).finally(() => {
+    clearTimeout(timerId)
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort)
+    }
+  })
 }
 
 /** Get the user agent to use for all requests. */
