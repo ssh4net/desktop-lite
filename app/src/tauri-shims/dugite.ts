@@ -131,6 +131,14 @@ export async function exec(
       timeoutMs: options?.timeoutMs,
     })
 
+    // Match upstream dugite / Node child_process behavior: when text encoding
+    // is requested, configure stream encodings so downstream line parsers like
+    // `byline(process.stderr)` emit strings instead of raw Buffers.
+    if (encoding !== 'buffer') {
+      proc.stdout.setEncoding(encoding)
+      proc.stderr.setEncoding(encoding)
+    }
+
     const stdoutChunks: Buffer[] = []
     const stderrChunks: Buffer[] = []
 

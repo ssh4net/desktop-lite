@@ -59,8 +59,9 @@ export function deprecate<T extends (...args: any[]) => any>(fn: T): T {
 }
 
 export function stripVTControlCharacters(str: string): string {
+  const text = typeof str === 'string' ? str : String(str ?? '')
   // eslint-disable-next-line no-control-regex
-  return str.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '')
+  return text.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '')
 }
 
 export const types = {

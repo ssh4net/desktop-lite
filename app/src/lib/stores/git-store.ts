@@ -1088,6 +1088,7 @@ export class GitStore extends BaseStore {
       readonly useLsRemotePreCheck?: boolean
       readonly signal?: AbortSignal
       readonly propagateErrors?: boolean
+      readonly recurseSubmodules?: boolean
     }
   ): Promise<boolean> {
     // Use a map as a simple way of getting a unique set of remotes.
@@ -1166,6 +1167,7 @@ export class GitStore extends BaseStore {
       readonly useLsRemotePreCheck?: boolean
       readonly signal?: AbortSignal
       readonly propagateErrors?: boolean
+      readonly recurseSubmodules?: boolean
     }
   ): Promise<boolean> {
     if (!remotes.length) {
@@ -1218,6 +1220,7 @@ export class GitStore extends BaseStore {
       readonly useLsRemotePreCheck?: boolean
       readonly signal?: AbortSignal
       readonly propagateErrors?: boolean
+      readonly recurseSubmodules?: boolean
     }
   ): Promise<boolean> {
     const repo = this.repository
@@ -1256,7 +1259,8 @@ export class GitStore extends BaseStore {
             progressCallback,
             backgroundTask,
             options?.timeoutMs,
-            options?.signal
+            options?.signal,
+            options?.recurseSubmodules
           )
           return true
         })
@@ -1268,7 +1272,8 @@ export class GitStore extends BaseStore {
               progressCallback,
               backgroundTask,
               options?.timeoutMs,
-              options?.signal
+              options?.signal,
+              options?.recurseSubmodules
             )
             return true
           },

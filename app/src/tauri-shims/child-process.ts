@@ -136,16 +136,28 @@ function deliverChunk(
   payload: IProcChunkPayload
 ): void {
   const buf = base64ToBuffer(payload.dataB64)
-  if (payload.stream === 'stdout') {
-    proc.stdout.push(buf)
-  } else {
-    proc.stderr.push(buf)
+  try {
+    if (payload.stream === 'stdout') {
+      proc.stdout.push(buf)
+    } else {
+      proc.stderr.push(buf)
+    }
+  } catch (err) {
+    console.error('[child-process] stream chunk listener failed:', err)
   }
 }
 
 function deliverExit(proc: TauriChildProcess, payload: IProcExitPayload): void {
-  proc.stdout.push(null)
-  proc.stderr.push(null)
+  try {
+    proc.stdout.push(null)
+  } catch (err) {
+    console.error('[child-process] stdout EOF listener failed:', err)
+  }
+  try {
+    proc.stderr.push(null)
+  } catch (err) {
+    console.error('[child-process] stderr EOF listener failed:', err)
+  }
   if (payload.errorMessage) {
     const err = new Error(payload.errorMessage) as NodeJS.ErrnoException
     err.code = payload.errorCode ?? 'EUNKNOWN'

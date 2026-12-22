@@ -426,6 +426,7 @@ import {
   loadSyncSettings,
   normalizePathForMatching,
   RepositoryStorageOverride,
+  resolveRepositoryUntrackedFilesMode,
   saveSyncSettings,
 } from '../../models/sync-settings'
 import {
@@ -3353,10 +3354,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
       repository.path,
       this.syncSettings
     )
-    const untrackedFilesMode =
-      lane === 'network' && this.syncSettings.useNormalUntrackedOnNetwork
-        ? 'normal'
-        : 'all'
+    const untrackedFilesMode = resolveRepositoryUntrackedFilesMode(
+      repository.path,
+      lane,
+      this.syncSettings
+    )
     const allowOptionalLocks =
       this.syncSettings.refreshIndexCacheOnForeground && !propagateErrors
 
@@ -4809,7 +4811,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     ctx: ISyncJobContext
   ): Promise<void> {
     let { repository } = ctx
-    const { lane, laneConfig, forced, isSelected, lastFetchAt } = ctx
+    const { lane, laneConfig, forced, isSelected, lastFetchAt, signal } = ctx
     const lookup = this.localRepositoryStateLookup
     const abort = new AbortController()
     if (lane === 'network') {
@@ -4836,15 +4838,21 @@ export class AppStore extends TypedBaseStore<IAppState> {
     let fetchMs: number | null = null
     let changedFiles: number | null = null
     let useLsRemotePreCheck = false
-    const untrackedFilesMode: 'all' | 'normal' =
-      lane === 'network' && this.syncSettings.useNormalUntrackedOnNetwork
-        ? 'normal'
-        : 'all'
+    let jobFinished = false
+    const untrackedFilesMode = resolveRepositoryUntrackedFilesMode(
+      repository.path,
+      lane,
+      this.syncSettings
+    )
 
     const finishJob = (
       outcome: 'ok' | 'skipped' | 'cancelled' | 'timeout' | 'error',
       detail?: string
     ) => {
+      if (jobFinished) {
+        return
+      }
+      jobFinished = true
       if (isPerfProfilingEnabled()) {
         const activeSnap = this.syncActivityLog.getSnapshot().active
         recordPerfEvent({
@@ -4871,6 +4879,16 @@ export class AppStore extends TypedBaseStore<IAppState> {
         })
       }
       this.syncActivityLog.endTask(taskId, outcome, detail)
+    }
+
+    const onSchedulerAbort = () => {
+      abort.abort()
+      finishJob('timeout', 'Scheduler watchdog timed out')
+    }
+    if (signal?.aborted) {
+      onSchedulerAbort()
+    } else if (signal !== undefined) {
+      signal.addEventListener('abort', onSchedulerAbort, { once: true })
     }
 
     try {
@@ -5084,8 +5102,15 @@ export class AppStore extends TypedBaseStore<IAppState> {
       finishJob(outcome, message)
       throw err
     } finally {
+      signal?.removeEventListener('abort', onSchedulerAbort)
       if (this.activeBackgroundNetworkAborts.get(repository.id) === abort) {
         this.activeBackgroundNetworkAborts.delete(repository.id)
+      }
+      if (!jobFinished) {
+        finishJob(
+          signal?.aborted ? 'timeout' : 'cancelled',
+          signal?.aborted ? 'Scheduler watchdog timed out' : 'Cancelled'
+        )
       }
     }
   }
@@ -5141,6 +5166,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
               useLsRemotePreCheck,
               signal: abort.signal,
               propagateErrors: true,
+              recurseSubmodules:
+                !this.syncSettings.skipSubmoduleFetchInBackground,
             }
           )
         },

@@ -88,7 +88,9 @@ function createProgressProcessCallback(
     // If Node.js encounters a synchronous runtime error while spawning
     // `stderr` will be undefined and the error will be emitted asynchronously
     if (process.stderr) {
-      byline(process.stderr).on('data', (line: string) => {
+      byline(process.stderr).on('data', (rawLine: string | Buffer) => {
+        const line =
+          typeof rawLine === 'string' ? rawLine : rawLine.toString('utf8')
         const progress = parser.parse(line)
 
         if (lfsProgressActive) {

@@ -2,7 +2,12 @@ import { getObject, setObject } from '../lib/local-storage'
 
 export type StorageLane = 'local' | 'network'
 
-export type RepositoryStorageOverride = 'auto' | 'local' | 'network' | 'manual'
+export type RepositoryStorageOverride =
+  | 'auto'
+  | 'local'
+  | 'local-normal'
+  | 'network'
+  | 'manual'
 
 export type StorageResolutionReason =
   | 'repo-override'
@@ -69,6 +74,11 @@ export interface ISyncSettings {
    * `--no-optional-locks`) so subsequent SMB `git status` runs stay fast.
    */
   readonly refreshIndexCacheOnForeground: boolean
+  /**
+   * Omit `--recurse-submodules=on-demand` during background `git fetch` so
+   * repositories with multi-GB precompiled submodules (e.g. Blender) stay fast.
+   */
+  readonly skipSubmoduleFetchInBackground: boolean
 }
 
 const SyncSettingsStorageKey = 'sync-settings-v1'
@@ -102,6 +112,7 @@ export const DEFAULT_SYNC_SETTINGS: ISyncSettings = {
   useLsRemotePreCheckOnNetwork: true,
   useNormalUntrackedOnNetwork: false,
   refreshIndexCacheOnForeground: true,
+  skipSubmoduleFetchInBackground: false,
 }
 
 function clampInt(
@@ -207,7 +218,13 @@ function sanitizeOverrides(
   }
   const out: Record<string, RepositoryStorageOverride> = {}
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (v === 'auto' || v === 'local' || v === 'network' || v === 'manual') {
+    if (
+      v === 'auto' ||
+      v === 'local' ||
+      v === 'local-normal' ||
+      v === 'network' ||
+      v === 'manual'
+    ) {
       const key = normalizePathForMatching(k)
       if (key.length > 0 && v !== 'auto') {
         out[key] = v
@@ -251,6 +268,10 @@ export function sanitizeSyncSettings(
       typeof raw?.refreshIndexCacheOnForeground === 'boolean'
         ? raw.refreshIndexCacheOnForeground
         : DEFAULT_SYNC_SETTINGS.refreshIndexCacheOnForeground,
+    skipSubmoduleFetchInBackground:
+      typeof raw?.skipSubmoduleFetchInBackground === 'boolean'
+        ? raw.skipSubmoduleFetchInBackground
+        : DEFAULT_SYNC_SETTINGS.skipSubmoduleFetchInBackground,
   }
 }
 
@@ -351,6 +372,21 @@ export function isRepositoryBackgroundSyncDisabled(
   return settings.repositoryOverrides[normRepo] === 'manual'
 }
 
+export function resolveRepositoryUntrackedFilesMode(
+  repoPath: string,
+  lane: StorageLane,
+  settings: ISyncSettings
+): 'all' | 'normal' {
+  const normRepo = normalizePathForMatching(repoPath)
+  if (settings.repositoryOverrides[normRepo] === 'local-normal') {
+    return 'normal'
+  }
+  if (lane === 'network' && settings.useNormalUntrackedOnNetwork) {
+    return 'normal'
+  }
+  return 'all'
+}
+
 export function resolveStorageLane(
   repoPath: string,
   settings: ISyncSettings,
@@ -360,11 +396,21 @@ export function resolveStorageLane(
   const normRepo = normalizePathForMatching(repoPath)
 
   const repoOverride = settings.repositoryOverrides[normRepo]
-  if (repoOverride === 'local' || repoOverride === 'network') {
+  if (repoOverride === 'local' || repoOverride === 'local-normal') {
     return {
-      lane: repoOverride,
+      lane: 'local',
       reason: 'repo-override',
-      detail: `Repository override (${repoOverride})`,
+      detail:
+        repoOverride === 'local-normal'
+          ? 'Repository override (local, untracked=normal)'
+          : 'Repository override (local)',
+    }
+  }
+  if (repoOverride === 'network') {
+    return {
+      lane: 'network',
+      reason: 'repo-override',
+      detail: 'Repository override (network)',
     }
   }
 

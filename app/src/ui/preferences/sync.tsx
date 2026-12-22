@@ -256,6 +256,7 @@ class RepoLaneRow extends React.Component<IRepoLaneRowProps> {
         <Select value={override} onChange={this.onSelectChanged}>
           <option value="auto">Auto ({resolved.lane})</option>
           <option value="local">Force Local</option>
+          <option value="local-normal">Force Local (untracked=normal)</option>
           <option value="network">Force Network</option>
           <option value="manual">Manual only (skip bg sync)</option>
         </Select>
@@ -345,6 +346,14 @@ export class SyncPreferences extends React.Component<
   ) => {
     this.updateSettings({
       refreshIndexCacheOnForeground: event.currentTarget.checked,
+    })
+  }
+
+  private onSkipSubmoduleFetchChanged = (
+    event: React.FormEvent<HTMLInputElement>
+  ) => {
+    this.updateSettings({
+      skipSubmoduleFetchInBackground: event.currentTarget.checked,
     })
   }
 
@@ -491,7 +500,7 @@ export class SyncPreferences extends React.Component<
         </div>
 
         <div className="sync-section">
-          <h2>Network / SMB optimizations</h2>
+          <h2>Performance &amp; SMB optimizations</h2>
           <Checkbox
             label="Use lightweight git ls-remote pre-check before git fetch on Network mounts"
             value={
@@ -512,7 +521,9 @@ export class SyncPreferences extends React.Component<
           />
           <p className="settings-description">
             Disabled by default to match standard GitHub Desktop. Enable if
-            repositories on SMB shares contain large untracked directories.
+            repositories on SMB shares contain large untracked directories. For
+            individual large local repos (e.g. Blender), select &ldquo;Force
+            Local (untracked=normal)&rdquo; below.
           </p>
           <Checkbox
             label="Allow foreground refreshes to update .git/index stat cache"
@@ -524,8 +535,21 @@ export class SyncPreferences extends React.Component<
             onChange={this.onRefreshIndexCacheChanged}
           />
           <p className="settings-description">
-            Prevents Git from re-hashing unchanged files over SMB on every
-            status check.
+            Prevents Git from re-hashing unchanged files over SMB and large
+            local repos on every status check.
+          </p>
+          <Checkbox
+            label="Skip recursive submodule fetch (--recurse-submodules=on-demand) during background sync"
+            value={
+              syncSettings.skipSubmoduleFetchInBackground
+                ? CheckboxValue.On
+                : CheckboxValue.Off
+            }
+            onChange={this.onSkipSubmoduleFetchChanged}
+          />
+          <p className="settings-description">
+            Avoids probing multi-GB precompiled submodules during background
+            syncs while preserving recursive fetch on manual user Fetch.
           </p>
         </div>
 

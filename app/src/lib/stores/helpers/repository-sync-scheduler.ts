@@ -19,6 +19,7 @@ export interface ISyncJobContext {
   readonly forced: boolean
   readonly isSelected: boolean
   readonly lastFetchAt: number | null
+  readonly signal?: AbortSignal
 }
 
 export interface ISyncQueueEntry {
@@ -382,6 +383,7 @@ export class RepositorySyncScheduler {
     const record = this.metadata.get(repository.path)
     const isSelected = this.getSelectedRepositoryId() === repository.id
 
+    const jobAbort = new AbortController()
     const ctx: ISyncJobContext = {
       repository,
       lane,
@@ -389,6 +391,7 @@ export class RepositorySyncScheduler {
       forced,
       isSelected,
       lastFetchAt: record.lastFetchAt,
+      signal: jobAbort.signal,
     }
 
     // Hard safety-net deadline so no stalled inner operation can ever wedge a
@@ -399,6 +402,7 @@ export class RepositorySyncScheduler {
     let watchdogTimerId: number | null = null
     const watchdogPromise = new Promise<never>((_, reject) => {
       watchdogTimerId = window.setTimeout(() => {
+        jobAbort.abort()
         reject(
           new Error(
             `Sync watchdog timed out after ${Math.round(

@@ -11,9 +11,12 @@ import { pathExists } from '../path-exists'
 async function getFetchArgs(
   repository: Repository,
   remote: string,
-  progressCallback: ((progress: IFetchProgress) => void) | undefined
+  progressCallback: ((progress: IFetchProgress) => void) | undefined,
+  recurseSubmodules = true
 ) {
-  const hasSubmodules = await pathExists(join(repository.path, '.gitmodules'))
+  const hasSubmodules =
+    recurseSubmodules &&
+    (await pathExists(join(repository.path, '.gitmodules')))
   return [
     'fetch',
     ...(progressCallback ? ['--progress'] : []),
@@ -156,7 +159,8 @@ export async function fetch(
   progressCallback?: (progress: IFetchProgress) => void,
   isBackgroundTask = false,
   timeoutMs?: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  recurseSubmodules = true
 ): Promise<void> {
   let opts: IGitStringExecutionOptions = {
     successExitCodes: new Set([0]),
@@ -202,7 +206,12 @@ export async function fetch(
     progressCallback({ kind, title, value: 0, remote: remote.name })
   }
 
-  const args = await getFetchArgs(repository, remote.name, progressCallback)
+  const args = await getFetchArgs(
+    repository,
+    remote.name,
+    progressCallback,
+    recurseSubmodules
+  )
 
   await git(args, repository.path, 'fetch', opts)
 }
