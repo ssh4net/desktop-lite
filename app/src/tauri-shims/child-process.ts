@@ -161,6 +161,7 @@ function deliverExit(proc: TauriChildProcess, payload: IProcExitPayload): void {
   if (payload.errorMessage) {
     const err = new Error(payload.errorMessage) as NodeJS.ErrnoException
     err.code = payload.errorCode ?? 'EUNKNOWN'
+    err.syscall = 'spawn'
     proc.emit('error', err)
   }
   proc.exitCode = payload.exitCode
@@ -256,7 +257,7 @@ export function spawn(
       }
     })
     .catch(err => {
-      proc.emit('error', toErrnoError(err))
+      proc.emit('error', toErrnoError(err, 'spawn'))
       proc.emit('close', 1, null)
     })
 
@@ -333,7 +334,7 @@ export function execFile(
       proc.emit('close', exitCode, null)
     })
     .catch(err => {
-      const errno = toErrnoError(err)
+      const errno = toErrnoError(err, 'spawn')
       cb?.(errno, '', '')
       proc.emit('error', errno)
       proc.emit('close', 1, null)

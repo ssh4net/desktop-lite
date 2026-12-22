@@ -116,7 +116,7 @@ export async function exec(
         exitCode: res.exitCode ?? 0,
       }
     } catch (err) {
-      const errno = toErrnoError(err)
+      const errno = toErrnoError(err, 'spawn')
       throw new ExecError(errno.message, '', '', errno)
     }
   }

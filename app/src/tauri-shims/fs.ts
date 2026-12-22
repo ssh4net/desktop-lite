@@ -111,7 +111,7 @@ export function createReadStream(
       }
       stream.push(null)
     } catch (err) {
-      stream.emit('error', toErrnoError(err))
+      stream.emit('error', toErrnoError(err, 'read'))
     }
   })
 
@@ -169,6 +169,7 @@ export function lstatSync(path: string): any {
     `ENOENT: sync fs unavailable in WebView '${path}'`
   ) as NodeJS.ErrnoException
   err.code = 'ENOENT'
+  err.syscall = 'lstat'
   throw err
 }
 

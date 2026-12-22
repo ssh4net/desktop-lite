@@ -97,15 +97,23 @@ export function bufferToBase64(data: Buffer | Uint8Array | string): string {
   return Buffer.from(data).toString('base64')
 }
 
-export function toErrnoError(err: unknown): NodeJS.ErrnoException {
+export function toErrnoError(
+  err: unknown,
+  syscall = 'io'
+): NodeJS.ErrnoException {
   if (err && typeof err === 'object' && 'code' in err && 'message' in err) {
-    const raw = err as { code: string; message: string }
+    const raw = err as { code: string; message: string; syscall?: string }
     const e = new Error(raw.message) as NodeJS.ErrnoException
     e.code = raw.code
+    e.syscall = typeof raw.syscall === 'string' ? raw.syscall : syscall
     return e
   }
   if (err instanceof Error) {
-    return err as NodeJS.ErrnoException
+    const e = err as NodeJS.ErrnoException
+    if (typeof e.code === 'string' && typeof e.syscall !== 'string') {
+      e.syscall = syscall
+    }
+    return e
   }
   return new Error(String(err)) as NodeJS.ErrnoException
 }

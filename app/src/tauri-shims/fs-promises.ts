@@ -79,7 +79,7 @@ async function callFs<T>(
   try {
     return await tauriInvoke<T>(cmd, args)
   } catch (err) {
-    throw toErrnoError(err)
+    throw toErrnoError(err, cmd.replace(/^fs_/, ''))
   }
 }
 
@@ -306,6 +306,7 @@ export async function open(
         `EEXIST: file already exists, open '${path}'`
       ) as NodeJS.ErrnoException
       err.code = 'EEXIST'
+      err.syscall = 'open'
       throw err
     } catch (e: any) {
       if (e?.code !== 'ENOENT') {
