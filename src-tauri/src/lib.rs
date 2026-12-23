@@ -172,6 +172,7 @@ pub fn run() {
             // Host / OS / IPC bridge
             host_bridge::host_get_path,
             host_bridge::host_open_external,
+            host_bridge::host_oauth_post,
             host_bridge::host_open_path,
             host_bridge::host_show_item_in_folder,
             host_bridge::host_move_to_trash,

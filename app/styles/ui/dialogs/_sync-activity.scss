@@ -1,5 +1,5 @@
 #sync-activity-dialog {
-  width: 680px;
+  width: min(760px, 92vw);
   max-width: 92vw;
 
   .sync-activity-content {

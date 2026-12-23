@@ -541,6 +541,7 @@ export const ipcRenderer = {
   on: (channel: string, listener: (...args: any[]) => void) => {
     ipcEmitter.on(channel, listener)
     if (channel === 'url-action') {
+      ensureHostEventListeners()
       consumeInitialDeepLink()
     }
     return ipcRenderer
@@ -561,8 +562,12 @@ export const ipcRenderer = {
 
 export const shell = {
   beep: () => {},
-  openExternal: (url: string) =>
-    tauriInvoke<boolean>('host_open_external', { url }),
+  openExternal: async (url: string) => {
+    if (url.includes('/login/oauth/authorize')) {
+      await tauriInvoke('host_register_oauth_protocol').catch(() => {})
+    }
+    return tauriInvoke<boolean>('host_open_external', { url })
+  },
   openPath: (path: string) => tauriInvoke<string>('host_open_path', { path }),
   showItemInFolder: (path: string) => {
     tauriInvoke('host_show_item_in_folder', { path }).catch(() => {})

@@ -294,7 +294,186 @@ fn open_with_os_shell(target: &str) -> Result<bool, String> {
 #[tauri::command]
 pub fn host_open_external(url: String) -> Result<bool, String> {
     let valid_url = validate_external_url(&url)?;
+    if valid_url.contains("/login/oauth/authorize") {
+        let _ = crate::deep_link::host_register_oauth_protocol();
+    }
     open_with_os_shell(valid_url)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthHttpResponse {
+    pub status: u16,
+    pub headers: HashMap<String, String>,
+    pub body: String,
+}
+
+fn validate_oauth_token_url(url: &str) -> Result<&str, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(['\r', '\n', '\0'])
+        || !trimmed.to_ascii_lowercase().starts_with("https://")
+    {
+        return Err("OAuth token endpoint must be an HTTPS URL".to_string());
+    }
+    let without_scheme = &trimmed["https://".len()..];
+    let Some(path_start) = without_scheme.find('/') else {
+        return Err("OAuth token URL is missing path".to_string());
+    };
+    let path = &without_scheme[path_start..];
+    if path.contains(['?', '#']) || !path.ends_with("/login/oauth/access_token") {
+        return Err("URL is not a valid OAuth access_token endpoint".to_string());
+    }
+    Ok(trimmed)
+}
+
+fn parse_curl_http_response(raw: &[u8]) -> Result<OAuthHttpResponse, String> {
+    let mut rest = raw;
+    let mut final_header_block: Option<&[u8]> = None;
+
+    loop {
+        let split = rest
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|p| (p, 4usize))
+            .or_else(|| {
+                rest.windows(2)
+                    .position(|w| w == b"\n\n")
+                    .map(|p| (p, 2usize))
+            });
+
+        let Some((pos, sep_len)) = split else {
+            break;
+        };
+        let block = &rest[..pos];
+        if !block.starts_with(b"HTTP/") {
+            break;
+        }
+        final_header_block = Some(block);
+        rest = &rest[pos + sep_len..];
+        if !rest.starts_with(b"HTTP/") {
+            break;
+        }
+    }
+
+    let header_block = final_header_block
+        .ok_or_else(|| "Missing HTTP response headers from OAuth endpoint".to_string())?;
+    let header_text = String::from_utf8_lossy(header_block);
+    let mut lines = header_text.lines();
+    let status_line = lines
+        .next()
+        .ok_or_else(|| "Missing HTTP status line".to_string())?;
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| format!("Invalid HTTP status line: {status_line}"))?;
+
+    let mut headers = HashMap::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+        }
+    }
+
+    Ok(OAuthHttpResponse {
+        status,
+        headers,
+        body: String::from_utf8_lossy(rest).into_owned(),
+    })
+}
+
+fn resolve_curl_binary() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(sys_root) = std::env::var_os("SystemRoot") {
+            let sys32_curl = PathBuf::from(sys_root).join("System32").join("curl.exe");
+            if sys32_curl.is_file() {
+                return sys32_curl;
+            }
+        }
+    }
+    if let Some(found) = crate::process_bridge::find_in_path("curl") {
+        return found;
+    }
+    PathBuf::from("curl")
+}
+
+/// Perform an HTTPS POST to a GitHub/GHE `/login/oauth/access_token` endpoint
+/// natively from Rust so WebView CORS policies (origin `http://tauri.localhost`)
+/// cannot block OAuth token exchange or refresh. The JSON body (containing
+/// `client_secret`, `code`, or `refresh_token`) is passed strictly over stdin.
+#[tauri::command]
+pub async fn host_oauth_post(
+    url: String,
+    body: String,
+    user_agent: String,
+) -> Result<OAuthHttpResponse, String> {
+    let valid_url = validate_oauth_token_url(&url)?.to_string();
+    let safe_ua: String = user_agent
+        .chars()
+        .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+        .collect();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Write;
+        use std::process::Stdio;
+
+        let curl = resolve_curl_binary();
+        let mut cmd = Command::new(&curl);
+        cmd.args([
+            "-sS",
+            "--max-time",
+            "30",
+            "-X",
+            "POST",
+            "-H",
+            "Accept: application/json",
+            "-H",
+            "Content-Type: application/json",
+            "-H",
+            &format!("User-Agent: {safe_ua}"),
+            "--data-binary",
+            "@-",
+            "-D",
+            "-",
+            "--",
+            &valid_url,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to spawn curl for OAuth token exchange: {e}"))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(body.as_bytes())
+                .map_err(|e| format!("Failed writing OAuth payload: {e}"))?;
+        }
+
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("OAuth token request failed: {e}"))?;
+
+        if !output.status.success() {
+            let err_msg = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("OAuth HTTP request failed: {}", err_msg.trim()));
+        }
+
+        parse_curl_http_response(&output.stdout)
+    })
+    .await
+    .map_err(|e| format!("OAuth task join error: {e}"))?
 }
 
 #[tauri::command]
@@ -1488,9 +1667,38 @@ tell application "Finder" to delete (POSIX file targetPath)"#;
 mod tests {
     use super::{
         append_perf_log_lines_to, classify_from_mount_table, is_valid_macos_bundle_id,
-        parse_linux_mountinfo, parse_macos_mount_output, perf_log_paths_in,
-        trim_posix_trailing_slash, validate_external_url,
+        parse_curl_http_response, parse_linux_mountinfo, parse_macos_mount_output,
+        perf_log_paths_in, trim_posix_trailing_slash, validate_external_url,
+        validate_oauth_token_url,
     };
+
+    #[test]
+    fn validates_and_parses_oauth_http_responses() {
+        assert!(validate_oauth_token_url("https://github.com/login/oauth/access_token").is_ok());
+        assert!(
+            validate_oauth_token_url("https://ghe.example.com/login/oauth/access_token").is_ok()
+        );
+        assert!(validate_oauth_token_url("http://github.com/login/oauth/access_token").is_err());
+        assert!(validate_oauth_token_url("https://github.com/other/path").is_err());
+        assert!(
+            validate_oauth_token_url("https://github.com/login/oauth/access_token?foo=1").is_err()
+        );
+
+        let raw = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/2 200 \r\nContent-Type: application/json\r\nX-RateLimit-Remaining: 59\r\n\r\n{\"access_token\":\"tok\",\"token_type\":\"bearer\"}";
+        let parsed = parse_curl_http_response(raw);
+        assert!(parsed.is_ok());
+        if let Ok(resp) = parsed {
+            assert_eq!(resp.status, 200);
+            assert_eq!(
+                resp.headers.get("x-ratelimit-remaining").map(String::as_str),
+                Some("59")
+            );
+            assert_eq!(
+                resp.body,
+                r#"{"access_token":"tok","token_type":"bearer"}"#
+            );
+        }
+    }
 
     #[test]
     fn appends_and_rotates_perf_log() {

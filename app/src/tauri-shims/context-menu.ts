@@ -132,14 +132,47 @@ function buildPanel(
   return panel
 }
 
-function positionPanel(panel: HTMLDivElement, x: number, y: number): void {
-  panel.style.left = `${x}px`
-  panel.style.top = `${y}px`
+function getMenuMountTarget(): HTMLElement {
+  // Native `<dialog>` modals live in the browser top layer and mark the rest
+  // of `document.body` inert, so contextual menus opened from inside a dialog
+  // (e.g. Options → Accounts → Add account) must mount inside the topmost open
+  // `<dialog>` to paint above it and receive pointer events.
+  const openDialogs = document.querySelectorAll('dialog[open]')
+  if (openDialogs.length > 0) {
+    return openDialogs[openDialogs.length - 1] as HTMLElement
+  }
+  return document.body
+}
+
+function getContainingBlockOffset(mountTarget: HTMLElement): {
+  readonly left: number
+  readonly top: number
+} {
+  if (mountTarget === document.body) {
+    return { left: 0, top: 0 }
+  }
+  // `<dialog>` applies `transform: scale(1)`, which establishes a containing
+  // block for `position: fixed` descendants relative to the dialog's box.
+  const rect = mountTarget.getBoundingClientRect()
+  return { left: rect.left, top: rect.top }
+}
+
+function positionPanel(
+  panel: HTMLDivElement,
+  viewportX: number,
+  viewportY: number,
+  mountTarget: HTMLElement
+): void {
+  const offset = getContainingBlockOffset(mountTarget)
+  panel.style.left = `${viewportX - offset.left}px`
+  panel.style.top = `${viewportY - offset.top}px`
   const rect = panel.getBoundingClientRect()
   const maxX = Math.max(4, window.innerWidth - rect.width - 6)
   const maxY = Math.max(4, window.innerHeight - rect.height - 6)
-  panel.style.left = `${Math.min(Math.max(4, x), maxX)}px`
-  panel.style.top = `${Math.min(Math.max(4, y), maxY)}px`
+  const clampedX = Math.min(Math.max(4, viewportX), maxX)
+  const clampedY = Math.min(Math.max(4, viewportY), maxY)
+  panel.style.left = `${clampedX - offset.left}px`
+  panel.style.top = `${clampedY - offset.top}px`
 }
 
 export function showDomContextMenu(
@@ -152,11 +185,17 @@ export function showDomContextMenu(
   activeDismiss?.()
 
   return new Promise(resolve => {
+    const mountTarget = getMenuMountTarget()
+    const offset = getContainingBlockOffset(mountTarget)
+
     const backdrop = document.createElement('div')
     Object.assign(backdrop.style, {
       position: 'fixed',
-      inset: '0',
-      zIndex: '999998',
+      left: `${-offset.left}px`,
+      top: `${-offset.top}px`,
+      width: '100vw',
+      height: '100vh',
+      zIndex: '2147483646',
       background: 'transparent',
     })
 
@@ -180,6 +219,7 @@ export function showDomContextMenu(
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
         ev.preventDefault()
+        ev.stopPropagation()
         cleanup(null)
       }
     }
@@ -202,12 +242,13 @@ export function showDomContextMenu(
         indices => cleanup(indices),
         () => {}
       )
-      document.body.appendChild(subPanel)
+      subPanel.style.zIndex = '2147483647'
+      mountTarget.appendChild(subPanel)
       const x =
         anchorRect.right + 200 > window.innerWidth
           ? anchorRect.left - subPanel.getBoundingClientRect().width
           : anchorRect.right - 2
-      positionPanel(subPanel, x, anchorRect.top)
+      positionPanel(subPanel, x, anchorRect.top, mountTarget)
     }
 
     const rootPanel = buildPanel(
@@ -216,10 +257,15 @@ export function showDomContextMenu(
       indices => cleanup(indices),
       onOpenSubmenu
     )
+    rootPanel.style.zIndex = '2147483647'
 
-    backdrop.addEventListener('mousedown', () => cleanup(null))
+    backdrop.addEventListener('mousedown', ev => {
+      ev.stopPropagation()
+      cleanup(null)
+    })
     backdrop.addEventListener('contextmenu', ev => {
       ev.preventDefault()
+      ev.stopPropagation()
       cleanup(null)
     })
 
@@ -227,8 +273,8 @@ export function showDomContextMenu(
     window.addEventListener('blur', onBlur)
     activeDismiss = () => cleanup(null)
 
-    document.body.appendChild(backdrop)
-    document.body.appendChild(rootPanel)
-    positionPanel(rootPanel, lastPointerX, lastPointerY)
+    mountTarget.appendChild(backdrop)
+    mountTarget.appendChild(rootPanel)
+    positionPanel(rootPanel, lastPointerX, lastPointerY, mountTarget)
   })
 }

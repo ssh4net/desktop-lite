@@ -195,6 +195,7 @@
 
       .sync-actions-row {
         display: flex;
+        flex-wrap: wrap;
         gap: var(--spacing);
         margin-top: var(--spacing);
       }
@@ -262,7 +263,7 @@
 
         .select-component {
           flex-shrink: 0;
-          width: 140px;
+          width: 210px;
         }
       }
 

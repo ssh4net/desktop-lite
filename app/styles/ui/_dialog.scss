@@ -528,7 +528,24 @@ dialog {
   }
 
   &#preferences {
-    width: 600px;
+    width: min(820px, calc(100vw - 48px));
+    max-width: min(860px, calc(100vw - 48px));
+
+    .preferences-container {
+      max-height: min(640px, calc(100vh - 150px));
+      overflow: hidden;
+    }
+
+    .tab-bar {
+      flex-shrink: 0;
+      max-height: min(640px, calc(100vh - 150px));
+      overflow-y: auto;
+    }
+
+    .tab-container {
+      max-height: min(640px, calc(100vh - 150px));
+      overflow-y: auto;
+    }
 
     @media (max-height: 650px) {
       .dialog-content,
@@ -544,17 +561,12 @@ dialog {
     }
 
     .dialog-content {
-      $default-tab-height: 500px;
-      min-height: $default-tab-height;
+      min-height: min(500px, calc(100vh - 150px));
 
-      &.accounts-tab {
-        max-height: $default-tab-height;
-        overflow: auto;
-      }
-
+      &.accounts-tab,
       &.git-preferences {
-        max-height: $default-tab-height;
-        overflow: auto;
+        max-height: none;
+        overflow: visible;
       }
 
       &.copilot-tab {
@@ -562,7 +574,7 @@ dialog {
 
         .copilot-tab-content {
           padding: 0;
-          max-height: $default-tab-height;
+          max-height: min(640px, calc(100vh - 150px));
           overflow: hidden;
         }
       }

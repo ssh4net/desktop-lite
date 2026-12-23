@@ -1,5 +1,6 @@
 #import-desktop-repositories-dialog {
-  width: 620px;
+  width: min(740px, 92vw);
+  max-width: 92vw;
 
   .import-desktop-intro {
     margin-top: 0;

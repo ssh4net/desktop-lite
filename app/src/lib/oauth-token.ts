@@ -145,6 +145,28 @@ export async function refreshOAuthToken(
   )
 }
 
+interface ITauriOAuthHttpResponse {
+  readonly status: number
+  readonly headers: Readonly<Record<string, string>>
+  readonly body: string
+}
+
+function getTauriOAuthInvoke():
+  | ((
+      cmd: string,
+      args: { url: string; body: string; userAgent: string }
+    ) => Promise<ITauriOAuthHttpResponse>)
+  | null {
+  if (typeof window === 'undefined') {
+    return null
+  }
+  const tauri = (window as any).__TAURI__
+  if (tauri?.core && typeof tauri.core.invoke === 'function') {
+    return tauri.core.invoke.bind(tauri.core)
+  }
+  return null
+}
+
 async function requestOAuthToken(
   htmlEndpoint: string,
   parameters: Readonly<Record<string, string>>,
@@ -164,49 +186,97 @@ async function requestOAuthToken(
   try {
     const request = async () => {
       const url = getAbsoluteUrl(htmlEndpoint, 'login/oauth/access_token')
-      let response: Response
-      try {
-        response = await fetch(url, {
-          method: 'POST',
-          headers: {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-            'User-Agent': getUserAgent(),
-          },
-          body: JSON.stringify({
-            client_id: ClientID,
-            client_secret: ClientSecret,
-            ...parameters,
-          }),
-          signal: controller.signal,
-          redirect: 'error',
-          cache: 'no-store',
-        })
-      } catch {
-        throw new OAuthTokenRequestError('network')
-      }
+      const payload = JSON.stringify({
+        client_id: ClientID,
+        client_secret: ClientSecret,
+        ...parameters,
+      })
+      const userAgent = getUserAgent()
 
-      // Classify these statuses even if the body is HTML or cannot be read.
-      if (
-        response.status === 429 ||
-        (response.status === 403 &&
-          (response.headers.get('x-ratelimit-remaining') === '0' ||
-            response.headers.has('retry-after')))
-      ) {
-        throw new OAuthTokenRequestError('rateLimited')
-      }
-      if (response.status >= 500) {
-        throw new OAuthTokenRequestError('server')
-      }
-
+      let status: number
+      let ok: boolean
+      let rateLimitRemaining: string | null
+      let hasRetryAfter: boolean
       let value: unknown
-      try {
-        value = await response.json()
-      } catch {
-        if (!response.ok) {
-          throw new OAuthTokenRequestError('otherHttp')
+
+      const tauriInvoke = getTauriOAuthInvoke()
+      if (tauriInvoke !== null) {
+        let nativeResp: ITauriOAuthHttpResponse
+        try {
+          nativeResp = await tauriInvoke('host_oauth_post', {
+            url,
+            body: payload,
+            userAgent,
+          })
+        } catch {
+          throw new OAuthTokenRequestError('network')
         }
-        throw new OAuthTokenResponseError()
+        status = nativeResp.status
+        ok = status >= 200 && status < 300
+        rateLimitRemaining = nativeResp.headers['x-ratelimit-remaining'] ?? null
+        hasRetryAfter = 'retry-after' in nativeResp.headers
+
+        if (
+          status === 429 ||
+          (status === 403 && (rateLimitRemaining === '0' || hasRetryAfter))
+        ) {
+          throw new OAuthTokenRequestError('rateLimited')
+        }
+        if (status >= 500) {
+          throw new OAuthTokenRequestError('server')
+        }
+
+        try {
+          value = JSON.parse(nativeResp.body)
+        } catch {
+          if (!ok) {
+            throw new OAuthTokenRequestError('otherHttp')
+          }
+          throw new OAuthTokenResponseError()
+        }
+      } else {
+        let response: Response
+        try {
+          response = await fetch(url, {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+              'User-Agent': userAgent,
+            },
+            body: payload,
+            signal: controller.signal,
+            redirect: 'error',
+            cache: 'no-store',
+          })
+        } catch {
+          throw new OAuthTokenRequestError('network')
+        }
+
+        status = response.status
+        ok = response.ok
+        rateLimitRemaining = response.headers.get('x-ratelimit-remaining')
+        hasRetryAfter = response.headers.has('retry-after')
+
+        // Classify these statuses even if the body is HTML or cannot be read.
+        if (
+          status === 429 ||
+          (status === 403 && (rateLimitRemaining === '0' || hasRetryAfter))
+        ) {
+          throw new OAuthTokenRequestError('rateLimited')
+        }
+        if (status >= 500) {
+          throw new OAuthTokenRequestError('server')
+        }
+
+        try {
+          value = await response.json()
+        } catch {
+          if (!ok) {
+            throw new OAuthTokenRequestError('otherHttp')
+          }
+          throw new OAuthTokenResponseError()
+        }
       }
 
       if (isRecord(value) && 'error' in value) {
@@ -226,7 +296,7 @@ async function requestOAuthToken(
         throw new OAuthTokenRequestError('otherOAuth')
       }
 
-      if (!response.ok) {
+      if (!ok) {
         throw new OAuthTokenRequestError('otherHttp')
       }
 
