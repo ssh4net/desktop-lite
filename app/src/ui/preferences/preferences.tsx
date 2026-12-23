@@ -287,9 +287,12 @@ export class Preferences extends React.Component<
   }
 
   public async componentWillMount() {
-    const initialCommitterName = await getGlobalConfigValue('user.name')
-    const initialCommitterEmail = await getGlobalConfigValue('user.email')
-    const initialDefaultBranch = await getDefaultBranch()
+    const [initialCommitterName, initialCommitterEmail, initialDefaultBranch] =
+      await Promise.all([
+        getGlobalConfigValue('user.name'),
+        getGlobalConfigValue('user.email'),
+        getDefaultBranch(),
+      ])
 
     let committerName = initialCommitterName
     let committerEmail = initialCommitterEmail
@@ -312,18 +315,8 @@ export class Preferences extends React.Component<
     committerName = committerName || ''
     committerEmail = committerEmail || ''
 
-    const [editors, shells] = await Promise.all([
-      getAvailableEditors(),
-      getAvailableShells(),
-    ])
-
-    // Kick off Copilot model list fetch (non-blocking)
-    this.props.dispatcher.fetchCopilotModels()
-    this.props.dispatcher.fetchCopilotQuotaSnapshots()
-
-    const availableEditors = editors.map(e => e.editor) ?? null
-    const availableShells = shells.map(e => e.shell) ?? null
-
+    // Commit Git config state immediately so saving Preferences quickly never
+    // races with slow editor/shell discovery.
     this.setState({
       committerName,
       committerEmail,
@@ -348,14 +341,29 @@ export class Preferences extends React.Component<
       confirmCommitMessageOverride: this.props.confirmCommitMessageOverride,
       confirmWorktreeRemoval: this.props.confirmWorktreeRemoval,
       uncommittedChangesStrategy: this.props.uncommittedChangesStrategy,
-      availableShells,
-      availableEditors,
       useCustomEditor: this.props.useCustomEditor,
       customEditor: this.props.customEditor ?? DefaultCustomIntegration,
       useCustomShell: this.props.useCustomShell,
       customShell: this.props.customShell ?? DefaultCustomIntegration,
       copilotAppPath: this.props.copilotAppPath ?? '',
       isLoadingGitConfig: false,
+    })
+
+    const [editors, shells] = await Promise.all([
+      getAvailableEditors(),
+      getAvailableShells(),
+    ])
+
+    // Kick off Copilot model list fetch (non-blocking)
+    this.props.dispatcher.fetchCopilotModels()
+    this.props.dispatcher.fetchCopilotQuotaSnapshots()
+
+    const availableEditors = editors.map(e => e.editor) ?? null
+    const availableShells = shells.map(e => e.shell) ?? null
+
+    this.setState({
+      availableShells,
+      availableEditors,
     })
   }
 
@@ -1152,16 +1160,20 @@ export class Preferences extends React.Component<
       let shouldRefreshAuthor = false
 
       if (
+        !this.state.isLoadingGitConfig &&
         this.state.commitIdentityMode === 'git' &&
-        this.state.committerName !== this.state.initialCommitterName
+        this.state.committerName.trim().length > 0 &&
+        this.state.committerName !== (this.state.initialCommitterName ?? '')
       ) {
         await setGlobalConfigValue('user.name', this.state.committerName)
         shouldRefreshAuthor = true
       }
 
       if (
+        !this.state.isLoadingGitConfig &&
         this.state.commitIdentityMode === 'git' &&
-        this.state.committerEmail !== this.state.initialCommitterEmail
+        this.state.committerEmail.trim().length > 0 &&
+        this.state.committerEmail !== (this.state.initialCommitterEmail ?? '')
       ) {
         await setGlobalConfigValue('user.email', this.state.committerEmail)
         shouldRefreshAuthor = true

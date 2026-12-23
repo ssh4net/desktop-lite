@@ -186,6 +186,11 @@ import { OpenPullRequestDialog } from './open-pull-request/open-pull-request-dia
 import { sendNonFatalException } from '../lib/helpers/non-fatal-exception'
 import { ICustomIntegration } from '../lib/custom-integration'
 import { createCommitURL } from '../lib/commit-url'
+import {
+  getGitLabBranchUrl,
+  getGitLabCommitUrl,
+  getRepositoryGitLabRemote,
+} from '../lib/gitlab'
 import { InstallingUpdate } from './installing-update/installing-update'
 import { DialogStackContext } from './dialog'
 import { TestNotifications } from './test-notifications/test-notifications'
@@ -719,11 +724,6 @@ export class App extends React.Component<IAppProps, IAppState> {
   }
 
   private openBranchOnGitHub(view: 'tree' | 'compare') {
-    const htmlURL = this.getCurrentRepositoryGitHubURL()
-    if (!htmlURL) {
-      return
-    }
-
     const state = this.state.selectedState
     if (state == null || state.type !== SelectionType.Repository) {
       return
@@ -737,12 +737,26 @@ export class App extends React.Component<IAppProps, IAppState> {
       return
     }
 
-    const urlEncodedBranchName = encodeURIComponent(
-      branchTip.branch.upstreamWithoutRemote
-    )
+    const htmlURL = this.getCurrentRepositoryGitHubURL()
+    if (htmlURL) {
+      const urlEncodedBranchName = encodeURIComponent(
+        branchTip.branch.upstreamWithoutRemote
+      )
+      const url = `${htmlURL}/${view}/${urlEncodedBranchName}`
+      this.props.dispatcher.openInBrowser(url)
+      return
+    }
 
-    const url = `${htmlURL}/${view}/${urlEncodedBranchName}`
-    this.props.dispatcher.openInBrowser(url)
+    const gitLabRemote = getRepositoryGitLabRemote(state.repository.path)
+    if (gitLabRemote !== null) {
+      const url = getGitLabBranchUrl(
+        gitLabRemote,
+        branchTip.branch.upstreamWithoutRemote,
+        view,
+        state.state.branchesState.defaultBranch?.name
+      )
+      this.props.dispatcher.openInBrowser(url)
+    }
   }
 
   private openCurrentRepositoryWorkingDirectory() {
@@ -3537,7 +3551,10 @@ export class App extends React.Component<IAppProps, IAppState> {
       return
     }
 
-    const url = getGitHubHtmlUrl(repository)
+    const url =
+      getGitHubHtmlUrl(repository) ??
+      getRepositoryGitLabRemote(repository.path)?.htmlURL ??
+      null
 
     if (url) {
       this.props.dispatcher.openInBrowser(url)
@@ -4248,25 +4265,29 @@ export class App extends React.Component<IAppProps, IAppState> {
   private onViewCommitOnGitHub = async (SHA: string, filePath?: string) => {
     const repository = this.getRepository()
 
-    if (
-      !repository ||
-      repository instanceof CloningRepository ||
-      !repository.gitHubRepository
-    ) {
+    if (!repository || repository instanceof CloningRepository) {
       return
     }
 
-    const commitURL = createCommitURL(
-      repository.gitHubRepository,
-      SHA,
-      filePath
-    )
+    if (repository.gitHubRepository) {
+      const commitURL = createCommitURL(
+        repository.gitHubRepository,
+        SHA,
+        filePath
+      )
 
-    if (commitURL === null) {
+      if (commitURL === null) {
+        return
+      }
+
+      this.props.dispatcher.openInBrowser(commitURL)
       return
     }
 
-    this.props.dispatcher.openInBrowser(commitURL)
+    const gitLabRemote = getRepositoryGitLabRemote(repository.path)
+    if (gitLabRemote !== null) {
+      this.props.dispatcher.openInBrowser(getGitLabCommitUrl(gitLabRemote, SHA))
+    }
   }
 
   private onBranchDeleted = (repository: Repository) => {

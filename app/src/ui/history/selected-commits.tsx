@@ -28,6 +28,7 @@ import { showContextualMenu } from '../../lib/menu-item'
 import { FileList } from './file-list'
 import { SeamlessDiffSwitcher } from '../diff/seamless-diff-switcher'
 import { getDotComAPIEndpoint } from '../../lib/api'
+import { getRepositoryGitLabRemote } from '../../lib/gitlab'
 import { IMenuItem } from '../../lib/menu-item'
 import { IChangesetData } from '../../lib/git'
 import { IConstrainedValue } from '../../lib/app-state'
@@ -423,8 +424,12 @@ export class SelectedCommits extends React.Component<
 
     let viewOnGitHubLabel = 'View on GitHub'
     const gitHubRepository = repository.gitHubRepository
+    const isGitLab =
+      !gitHubRepository && getRepositoryGitLabRemote(repository.path) !== null
 
-    if (
+    if (isGitLab) {
+      viewOnGitHubLabel = 'View on GitLab'
+    } else if (
       gitHubRepository &&
       gitHubRepository.endpoint !== getDotComAPIEndpoint()
     ) {
@@ -437,7 +442,7 @@ export class SelectedCommits extends React.Component<
       enabled:
         selectedCommits.length === 1 &&
         !localCommitSHAs.includes(selectedCommits[0].sha) &&
-        !!gitHubRepository &&
+        (!!gitHubRepository || isGitLab) &&
         this.props.selectedCommits.length > 0,
     })
 

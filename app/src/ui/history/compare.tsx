@@ -244,6 +244,7 @@ export class CompareSidebar extends React.Component<
       <CommitList
         ref={this.commitListRef}
         gitHubRepository={this.props.repository.gitHubRepository}
+        repositoryPath={this.props.repository.path}
         isLocalRepository={this.props.isLocalRepository}
         commitLookup={this.props.commitLookup}
         commitSHAs={commitSHAs}

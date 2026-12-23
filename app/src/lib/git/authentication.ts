@@ -1,6 +1,7 @@
 import { Buffer } from 'buffer'
 import { GitError as DugiteError } from 'dugite'
 import { getHTMLURL } from '../api'
+import { getCachedGitLabToken, GitLabDotComHost } from '../gitlab'
 
 export interface IGitAuthAccount {
   readonly endpoint: string
@@ -32,42 +33,55 @@ export function envForGitHubHTTPSAuth(
   preferredLogin?: string | null
 ): Record<string, string> | undefined {
   let remoteOrigin: string
+  let remoteHost: string
   try {
     const parsed = new URL(remoteUrl)
     if (parsed.protocol !== 'https:') {
       return undefined
     }
     remoteOrigin = parsed.origin
+    remoteHost = parsed.hostname.toLowerCase()
   } catch {
     return undefined
   }
 
-  const accounts = activeAccountsProvider()
-  if (accounts.length === 0) {
-    return undefined
+  let authUser: string | null = null
+  let authToken: string | null = null
+
+  if (remoteHost === GitLabDotComHost) {
+    const gitLabToken = getCachedGitLabToken()
+    if (gitLabToken) {
+      authUser = 'oauth2'
+      authToken = gitLabToken
+    }
+  } else {
+    const accounts = activeAccountsProvider()
+    const matching = accounts.filter(account => {
+      if (!account.token) {
+        return false
+      }
+      try {
+        return new URL(getHTMLURL(account.endpoint)).origin === remoteOrigin
+      } catch {
+        return false
+      }
+    })
+
+    if (matching.length > 0) {
+      const chosen =
+        (preferredLogin
+          ? matching.find(
+              a => a.login.toLowerCase() === preferredLogin.toLowerCase()
+            )
+          : undefined) ?? matching[0]
+      authUser = 'x-access-token'
+      authToken = chosen.token
+    }
   }
 
-  const matching = accounts.filter(account => {
-    if (!account.token) {
-      return false
-    }
-    try {
-      return new URL(getHTMLURL(account.endpoint)).origin === remoteOrigin
-    } catch {
-      return false
-    }
-  })
-
-  if (matching.length === 0) {
+  if (authUser === null || authToken === null) {
     return undefined
   }
-
-  const chosen =
-    (preferredLogin
-      ? matching.find(
-          a => a.login.toLowerCase() === preferredLogin.toLowerCase()
-        )
-      : undefined) ?? matching[0]
 
   const existingCountRaw = process.env.GIT_CONFIG_COUNT
   const parsedCount = existingCountRaw ? parseInt(existingCountRaw, 10) : 0
@@ -75,7 +89,7 @@ export function envForGitHubHTTPSAuth(
     Number.isFinite(parsedCount) && parsedCount > 0 ? parsedCount : 0
 
   const basicToken = Buffer.from(
-    `x-access-token:${chosen.token}`,
+    `${authUser}:${authToken}`,
     'utf8'
   ).toString('base64')
 

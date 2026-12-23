@@ -11,6 +11,7 @@ import { updateMenuState as ipcUpdateMenuState } from '../ui/main-process-proxy'
 import { AppMenu, MenuItem } from '../models/app-menu'
 import { hasConflictedFiles } from './status'
 import { findContributionTargetDefaultBranch } from './branch'
+import { getRepositoryGitLabRemote } from './gitlab'
 import { isAssistedCommitRepositoryLocked } from '../models/assisted-commit-run'
 import { isRepositoryAffectedByAssistedCommit } from './git/repository-operation'
 
@@ -92,6 +93,16 @@ function isRepositoryHostedOnGitHub(
   return repository.gitHubRepository.htmlURL !== null
 }
 
+function isRepositoryHostedOnGitLab(
+  repository: Repository | CloningRepository
+) {
+  if (!repository || repository instanceof CloningRepository) {
+    return false
+  }
+
+  return getRepositoryGitLabRemote(repository.path) !== null
+}
+
 function menuItemStateEqual(state: IMenuItemState, menuItem: MenuItem) {
   if (
     state.enabled !== undefined &&
@@ -164,6 +175,10 @@ function getRepositoryMenuBuilder(state: IAppState): MenuStateBuilder {
   const isHostedOnGitHub = selectedState
     ? isRepositoryHostedOnGitHub(selectedState.repository)
     : false
+  const isHostedOnGitLab = selectedState
+    ? isRepositoryHostedOnGitLab(selectedState.repository)
+    : false
+  const isHostedOnSupportedForge = isHostedOnGitHub || isHostedOnGitLab
 
   let repositorySelected = false
   let onNonDefaultBranch = false
@@ -293,22 +308,25 @@ function getRepositoryMenuBuilder(state: IAppState): MenuStateBuilder {
     menuStateBuilder.setEnabled('rebase-branch', onBranch)
     menuStateBuilder.setEnabled(
       'compare-on-github',
-      isHostedOnGitHub && hasPublishedBranch
+      isHostedOnSupportedForge && hasPublishedBranch
     )
 
     menuStateBuilder.setEnabled(
       'branch-on-github',
-      isHostedOnGitHub && hasPublishedBranch
+      isHostedOnSupportedForge && hasPublishedBranch
     )
 
-    menuStateBuilder.setEnabled('view-repository-on-github', isHostedOnGitHub)
+    menuStateBuilder.setEnabled(
+      'view-repository-on-github',
+      isHostedOnSupportedForge
+    )
     menuStateBuilder.setEnabled(
       'create-issue-in-repository-on-github',
       repoIssuesEnabled
     )
     menuStateBuilder.setEnabled(
       'create-pull-request',
-      isHostedOnGitHub && !branchIsUnborn && !onDetachedHead
+      isHostedOnSupportedForge && !branchIsUnborn && !onDetachedHead
     )
     menuStateBuilder.setEnabled(
       'preview-pull-request',
@@ -361,7 +379,10 @@ function getRepositoryMenuBuilder(state: IAppState): MenuStateBuilder {
       selectedState &&
       selectedState.type === SelectionType.MissingRepository
     ) {
-      if (selectedState.repository.gitHubRepository) {
+      if (
+        selectedState.repository.gitHubRepository ||
+        isRepositoryHostedOnGitLab(selectedState.repository)
+      ) {
         menuStateBuilder.enable('view-repository-on-github')
       }
       menuStateBuilder.enable('remove-repository')

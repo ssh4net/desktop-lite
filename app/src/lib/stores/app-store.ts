@@ -282,6 +282,12 @@ import {
 } from '../git'
 import { setGitAuthAccountsProvider } from '../git/authentication'
 import {
+  getGitLabNewMergeRequestUrl,
+  getRepositoryGitLabRemote,
+  loadGitLabToken,
+  setRepositoryGitLabRemote,
+} from '../gitlab'
+import {
   installGlobalLFSFilters,
   installLFSHooks,
   isUsingLFS,
@@ -995,6 +1001,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.initializeZoomFactor()
     this.wireupIpcEventHandlers()
     setGitAuthAccountsProvider(() => this.accounts)
+    void loadGitLabToken()
     this.wireupStoreEventHandlers()
     getAppMenu()
     this.tutorialAssessor = new OnboardingTutorialAssessor(
@@ -1673,6 +1680,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
         stashEntry,
       }
     })
+
+    setRepositoryGitLabRemote(
+      repository.path,
+      gitStore.currentRemote?.url ?? gitStore.defaultRemote?.url ?? null
+    )
 
     this.repositoryStateCache.update(repository, () => ({
       commitLookup: gitStore.commitLookup,
@@ -11374,7 +11386,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
     baseBranch?: Branch
   ): Promise<void> {
     const gitHubRepository = repository.gitHubRepository
-    if (!gitHubRepository) {
+    const gitLabRemote =
+      gitHubRepository === null
+        ? getRepositoryGitLabRemote(repository.path)
+        : null
+    if (!gitHubRepository && !gitLabRemote) {
       return
     }
 
@@ -11401,6 +11417,16 @@ export class AppStore extends TypedBaseStore<IAppState> {
         branch: compareBranch,
         unPushedCommits: aheadBehind.ahead,
       })
+    } else if (gitLabRemote !== null) {
+      const targetBranch =
+        baseBranch?.name ?? state.branchesState.defaultBranch?.name
+      await this._openInBrowser(
+        getGitLabNewMergeRequestUrl(
+          gitLabRemote,
+          compareBranch.name,
+          targetBranch
+        )
+      )
     } else {
       await this._openCreatePullRequestInBrowser(
         repository,

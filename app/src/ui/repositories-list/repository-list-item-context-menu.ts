@@ -2,6 +2,7 @@ import {
   Repository,
   getRepositoryAccountIdentity,
 } from '../../models/repository'
+import { getRepositoryGitLabRemote } from '../../lib/gitlab'
 import { Account, isSameAccount } from '../../models/account'
 import { IMenuItem } from '../../lib/menu-item'
 import { Repositoryish } from './group-repositories'
@@ -41,6 +42,10 @@ export const generateRepositoryListContextMenu = (
   const missing = repository instanceof Repository && repository.missing
   const github =
     repository instanceof Repository && repository.gitHubRepository != null
+  const gitlab =
+    repository instanceof Repository &&
+    !github &&
+    getRepositoryGitLabRemote(repository.path) !== null
   const openInExternalEditor = config.externalEditorLabel
     ? `Open in ${config.externalEditorLabel}`
     : DefaultEditorLabel
@@ -64,9 +69,9 @@ export const generateRepositoryListContextMenu = (
     },
     { type: 'separator' },
     {
-      label: 'View on GitHub',
+      label: gitlab ? 'View on GitLab' : 'View on GitHub',
       action: () => config.onViewOnGitHub(repository),
-      enabled: github,
+      enabled: github || gitlab,
     },
     {
       label: openInShell,

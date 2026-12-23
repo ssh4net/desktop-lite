@@ -413,6 +413,51 @@
         }
       }
     }
+
+    .gitlab-account-section {
+      margin-top: var(--spacing-double);
+      padding-top: var(--spacing-double);
+      border-top: var(--base-border);
+
+      .gitlab-account-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: var(--spacing);
+        margin-bottom: var(--spacing);
+
+        h3 {
+          margin: 0;
+        }
+      }
+
+      .gitlab-token-badge {
+        flex-shrink: 0;
+        padding: 2px 8px;
+        border-radius: var(--border-radius);
+        font-size: var(--font-size-xs);
+        font-weight: var(--font-weight-semibold);
+        background: var(--badge-background-color);
+        color: var(--text-color);
+      }
+
+      .gitlab-token-row {
+        display: flex;
+        flex-direction: column;
+        gap: var(--spacing-half);
+      }
+
+      .gitlab-token-actions {
+        display: flex;
+        gap: var(--spacing-half);
+      }
+
+      .gitlab-token-status {
+        margin: var(--spacing-half) 0 0;
+        font-size: var(--font-size-sm);
+        color: var(--text-secondary-color);
+      }
+    }
   }
 
   .no-options-found {

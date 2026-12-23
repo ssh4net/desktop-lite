@@ -10,6 +10,7 @@ import classNames from 'classnames'
 import memoizeOne from 'memoize-one'
 import { IMenuItem, showContextualMenu } from '../../lib/menu-item'
 import { getDotComAPIEndpoint } from '../../lib/api'
+import { getRepositoryGitLabRemote } from '../../lib/gitlab'
 import { writeClipboardText } from '../main-process-proxy'
 import { RowIndexPath } from '../lib/list/list-row-index-path'
 import { assertNever } from '../../lib/fatal-error'
@@ -35,6 +36,7 @@ const RowHeight = 50
 interface ICommitListProps {
   /** The GitHub repository associated with this commit (if found) */
   readonly gitHubRepository: GitHubRepository | null
+  readonly repositoryPath?: string
 
   /** The list of commits SHAs to display, in order. */
   readonly commitSHAs: ReadonlyArray<string>
@@ -745,8 +747,14 @@ export class CommitList extends React.Component<
 
     let viewOnGitHubLabel = 'View on GitHub'
     const gitHubRepository = this.props.gitHubRepository
+    const isGitLab =
+      !gitHubRepository &&
+      this.props.repositoryPath !== undefined &&
+      getRepositoryGitLabRemote(this.props.repositoryPath) !== null
 
-    if (
+    if (isGitLab) {
+      viewOnGitHubLabel = 'View on GitLab'
+    } else if (
       gitHubRepository &&
       gitHubRepository.endpoint !== getDotComAPIEndpoint()
     ) {
@@ -861,7 +869,7 @@ export class CommitList extends React.Component<
       {
         label: viewOnGitHubLabel,
         action: () => this.props.onViewCommitOnGitHub?.(commit.sha),
-        enabled: !isLocal && !!gitHubRepository,
+        enabled: !isLocal && (!!gitHubRepository || isGitLab),
       }
     )
 
