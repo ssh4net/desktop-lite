@@ -144,35 +144,37 @@ function getMenuMountTarget(): HTMLElement {
   return document.body
 }
 
-function getContainingBlockOffset(mountTarget: HTMLElement): {
+/**
+ * Measure the true containing-block origin for a `position: fixed` element
+ * mounted inside `mountTarget`. Setting `left: 0; top: 0` and reading
+ * `getBoundingClientRect()` works accurately regardless of whether the parent
+ * `<dialog>` currently has a CSS `transform` (which creates a containing block)
+ * or `transform: none` (e.g. under `prefers-reduced-motion`, where fixed
+ * positioning stays viewport-relative).
+ */
+function measureFixedOrigin(el: HTMLElement): {
   readonly left: number
   readonly top: number
 } {
-  if (mountTarget === document.body) {
-    return { left: 0, top: 0 }
-  }
-  // `<dialog>` applies `transform: scale(1)`, which establishes a containing
-  // block for `position: fixed` descendants relative to the dialog's box.
-  const rect = mountTarget.getBoundingClientRect()
-  return { left: rect.left, top: rect.top }
+  el.style.left = '0px'
+  el.style.top = '0px'
+  const zeroRect = el.getBoundingClientRect()
+  return { left: zeroRect.left, top: zeroRect.top }
 }
 
 function positionPanel(
   panel: HTMLDivElement,
   viewportX: number,
-  viewportY: number,
-  mountTarget: HTMLElement
+  viewportY: number
 ): void {
-  const offset = getContainingBlockOffset(mountTarget)
-  panel.style.left = `${viewportX - offset.left}px`
-  panel.style.top = `${viewportY - offset.top}px`
+  const origin = measureFixedOrigin(panel)
   const rect = panel.getBoundingClientRect()
   const maxX = Math.max(4, window.innerWidth - rect.width - 6)
   const maxY = Math.max(4, window.innerHeight - rect.height - 6)
   const clampedX = Math.min(Math.max(4, viewportX), maxX)
   const clampedY = Math.min(Math.max(4, viewportY), maxY)
-  panel.style.left = `${clampedX - offset.left}px`
-  panel.style.top = `${clampedY - offset.top}px`
+  panel.style.left = `${clampedX - origin.left}px`
+  panel.style.top = `${clampedY - origin.top}px`
 }
 
 export function showDomContextMenu(
@@ -186,13 +188,12 @@ export function showDomContextMenu(
 
   return new Promise(resolve => {
     const mountTarget = getMenuMountTarget()
-    const offset = getContainingBlockOffset(mountTarget)
 
     const backdrop = document.createElement('div')
     Object.assign(backdrop.style, {
       position: 'fixed',
-      left: `${-offset.left}px`,
-      top: `${-offset.top}px`,
+      left: '0px',
+      top: '0px',
       width: '100vw',
       height: '100vh',
       zIndex: '2147483646',
@@ -248,7 +249,7 @@ export function showDomContextMenu(
         anchorRect.right + 200 > window.innerWidth
           ? anchorRect.left - subPanel.getBoundingClientRect().width
           : anchorRect.right - 2
-      positionPanel(subPanel, x, anchorRect.top, mountTarget)
+      positionPanel(subPanel, x, anchorRect.top)
     }
 
     const rootPanel = buildPanel(
@@ -274,7 +275,11 @@ export function showDomContextMenu(
     activeDismiss = () => cleanup(null)
 
     mountTarget.appendChild(backdrop)
+    const backdropOrigin = measureFixedOrigin(backdrop)
+    backdrop.style.left = `${-backdropOrigin.left}px`
+    backdrop.style.top = `${-backdropOrigin.top}px`
+
     mountTarget.appendChild(rootPanel)
-    positionPanel(rootPanel, lastPointerX, lastPointerY, mountTarget)
+    positionPanel(rootPanel, lastPointerX, lastPointerY)
   })
 }
